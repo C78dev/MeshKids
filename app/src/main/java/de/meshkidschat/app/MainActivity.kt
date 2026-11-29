@@ -1132,7 +1132,7 @@ fun ParentSettingsScreen(
         val popupFilteredScopes = remember(popupScopeField) {
             val q = popupScopeField.trim().lowercase()
             if (q.isEmpty()) {
-                MeshCoreBleManager.KNOWN_SCOPES.take(10)
+                MeshCoreBleManager.KNOWN_SCOPES.take(5)
             } else {
                 val startsWithMatches = MeshCoreBleManager.KNOWN_SCOPES.filter {
                     it.lowercase().startsWith(q)
@@ -1140,7 +1140,7 @@ fun ParentSettingsScreen(
                 val containsMatches = MeshCoreBleManager.KNOWN_SCOPES.filter {
                     !it.lowercase().startsWith(q) && it.lowercase().contains(q)
                 }
-                (startsWithMatches + containsMatches).take(10)
+                (startsWithMatches + containsMatches).take(5)
             }
         }
 
@@ -1217,11 +1217,13 @@ fun ParentSettingsScreen(
                             )
                             ExposedDropdownMenu(
                                 expanded = popupMenuExpanded && popupFilteredScopes.isNotEmpty(),
-                                onDismissRequest = { popupMenuExpanded = false }
+                                onDismissRequest = { popupMenuExpanded = false },
+                                modifier = Modifier.heightIn(max = 210.dp)
                             ) {
                                 popupFilteredScopes.forEach { candidateScope ->
                                     DropdownMenuItem(
-                                        text = { Text(candidateScope) },
+                                        text = { Text(candidateScope, fontSize = 14.sp) },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                         onClick = {
                                             popupScopeField = candidateScope
                                             popupMenuExpanded = false
@@ -1847,7 +1849,7 @@ fun ParentSettingsScreen(
                                     val filteredScopes = remember(scopeField) {
                                         val q = scopeField.trim().lowercase()
                                         if (q.isEmpty()) {
-                                            MeshCoreBleManager.KNOWN_SCOPES.take(10)
+                                            MeshCoreBleManager.KNOWN_SCOPES.take(5)
                                         } else {
                                             val startsWithMatches = MeshCoreBleManager.KNOWN_SCOPES.filter {
                                                 it.lowercase().startsWith(q)
@@ -1855,7 +1857,7 @@ fun ParentSettingsScreen(
                                             val containsMatches = MeshCoreBleManager.KNOWN_SCOPES.filter {
                                                 !it.lowercase().startsWith(q) && it.lowercase().contains(q)
                                             }
-                                            (startsWithMatches + containsMatches).take(10)
+                                            (startsWithMatches + containsMatches).take(5)
                                         }
                                     }
 
@@ -1931,11 +1933,13 @@ fun ParentSettingsScreen(
                                                 )
                                                 ExposedDropdownMenu(
                                                     expanded = scopeMenuExpanded && filteredScopes.isNotEmpty(),
-                                                    onDismissRequest = { scopeMenuExpanded = false }
+                                                    onDismissRequest = { scopeMenuExpanded = false },
+                                                    modifier = Modifier.heightIn(max = 210.dp)
                                                 ) {
                                                     filteredScopes.forEach { candidateScope ->
                                                         DropdownMenuItem(
-                                                            text = { Text(candidateScope) },
+                                                            text = { Text(candidateScope, fontSize = 14.sp) },
+                                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                                             onClick = {
                                                                 scopeField = candidateScope
                                                                 scopeMenuExpanded = false
