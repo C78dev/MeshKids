@@ -962,11 +962,17 @@ fun ParentPinDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                if (isFirstSetup) "Eltern-PIN festlegen" else "Elternbereich schützen"
+                text = if (isFirstSetup) "Eltern-PIN festlegen" else "Elternbereich schützen",
+                fontSize = 20.sp
             )
         },
         text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 val promptText = when {
                     isFirstSetup && !setupStepConfirm ->
                         "Noch keine Eltern-PIN gesetzt. Bitte eigene PIN (4–12 Ziffern) festlegen:"
@@ -975,26 +981,49 @@ fun ParentPinDialog(
                     else ->
                         "Bitte Admin-PIN eingeben:"
                 }
-                Text(promptText)
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = enteredPin,
-                    enabled = lockoutSeconds <= 0L,
-                    onValueChange = { raw ->
-                        if (lockoutSeconds <= 0L) {
-                            enteredPin = raw.filter { it in '0'..'9' }.take(ParentPinManager.MAX_PIN_LENGTH)
-                            errorMessage = null
-                        }
-                    },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true
+                Text(
+                    text = promptText,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.White,
+                    border = BorderStroke(
+                        width = 1.5.dp,
+                        color = if (errorMessage != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    )
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (enteredPin.isEmpty()) "••••" else "•".repeat(enteredPin.length),
+                            fontSize = 22.sp,
+                            letterSpacing = 4.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (enteredPin.isEmpty()) Color.LightGray else Color.Black,
+                            maxLines = 1
+                        )
+                    }
+                }
                 if (errorMessage != null) {
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text(errorMessage!!, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                    Text(
+                        text = errorMessage!!,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
                 }
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 val rows = listOf(
                     listOf("1", "2", "3"),
                     listOf("4", "5", "6"),
@@ -1020,14 +1049,14 @@ fun ParentPinDialog(
                                         else -> appendDigit(label)
                                     }
                                 },
-                                modifier = Modifier.weight(1f).height(44.dp),
+                                modifier = Modifier.weight(1f).height(42.dp),
                                 contentPadding = PaddingValues(0.dp)
                             ) {
-                                Text(label, fontSize = 12.sp, maxLines = 1)
+                                Text(label, fontSize = 13.sp, maxLines = 1)
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(5.dp))
                 }
             }
         },
