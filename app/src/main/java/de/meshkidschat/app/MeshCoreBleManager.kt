@@ -1990,7 +1990,7 @@ class MeshCoreBleManager(private val context: Context) {
     private fun startResponseTimeoutLocked() {
         responseTimeoutJob?.cancel()
         responseTimeoutJob = scope.launch {
-            delay(1200L)
+            delay(2500L)
             val timedOut: Boolean
             synchronized(queueLock) {
                 if (awaitingDeviceResponse && !awaitingWriteCallback) {
@@ -2139,7 +2139,7 @@ class MeshCoreBleManager(private val context: Context) {
             synchronized(queueLock) {
                 writeTimeoutJob?.cancel()
                 writeTimeoutJob = scope.launch {
-                    delay(1200L)
+                    delay(2500L)
                     val writeTimedOut: Boolean
                     synchronized(queueLock) {
                         if (awaitingWriteCallback) {
@@ -2223,6 +2223,23 @@ class MeshCoreBleManager(private val context: Context) {
         return trimmedSender
     }
 
+    private fun applyBatteryVoltageFromBytes(frame: ByteArray, offset: Int) {
+        if (offset < 0 || frame.size < offset + 2) return
+        val b0 = frame[offset].toInt() and 0xFF
+        val b1 = frame[offset + 1].toInt() and 0xFF
+        val leMv = b0 or (b1 shl 8)
+        val beMv = (b0 shl 8) or b1
+        val validMv = when {
+            leMv in 2500..5500 -> leMv
+            beMv in 2500..5500 -> beMv
+            else -> null
+        }
+        if (validMv != null) {
+            _deviceBatteryMilliVolts.value = validMv
+            _deviceBatteryPercent.value = milliVoltsToPercent(validMv)
+        }
+    }
+
     private fun milliVoltsToPercent(mv: Int): Int {
         if (mv <= 3300) return 0
         if (mv >= 4200) return 100
@@ -2242,13 +2259,7 @@ class MeshCoreBleManager(private val context: Context) {
                 assignExpectedAckFromSentResponse(frame)
             }
             RESP_BATT_AND_STORAGE -> {
-                if (frame.size >= 3) {
-                    val mv = (frame[1].toInt() and 0xFF) or ((frame[2].toInt() and 0xFF) shl 8)
-                    if (mv in 2500..5500) {
-                        _deviceBatteryMilliVolts.value = mv
-                        _deviceBatteryPercent.value = milliVoltsToPercent(mv)
-                    }
-                }
+                applyBatteryVoltageFromBytes(frame, 1)
             }
             PUSH_SEND_CONFIRMED -> {
                 val ackTag = if (frame.size >= 5) {
@@ -2264,6 +2275,9 @@ class MeshCoreBleManager(private val context: Context) {
             }
             RESP_SELF_INFO -> {
                 val nameOffset = if (frame.size > 58) 58 else 53
+                if (nameOffset >= 53) {
+                    applyBatteryVoltageFromBytes(frame, 51)
+                }
                 if (frame.size > nameOffset) {
                     val nameBytes = frame.copyOfRange(nameOffset, frame.size)
                     val decoded = decodeCleanUtf8(nameBytes).take(31)
