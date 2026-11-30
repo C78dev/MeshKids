@@ -11,7 +11,7 @@ android {
         applicationId = "de.meshkidschat.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
+        versionCode = 35
         versionName = "2.10"
     }
 

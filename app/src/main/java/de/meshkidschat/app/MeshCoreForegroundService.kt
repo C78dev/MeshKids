@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +26,7 @@ import kotlinx.coroutines.launch
 class MeshCoreForegroundService : Service() {
 
     companion object {
+        private const val TAG = "MeshCoreFgService"
         const val CHANNEL_ID_CONNECTION = "meshkids_connection_channel"
         const val NOTIFICATION_ID_FOREGROUND = 1001
         const val ACTION_START = "de.meshkidschat.app.action.START_FOREGROUND_SERVICE"
@@ -61,7 +63,8 @@ class MeshCoreForegroundService : Service() {
             val appCtx = context.applicationContext
             try {
                 appCtx.stopService(Intent(appCtx, MeshCoreForegroundService::class.java))
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "stopService fehlgeschlagen", e)
             }
         }
     }

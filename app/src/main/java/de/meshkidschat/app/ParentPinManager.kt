@@ -2,6 +2,7 @@ package de.meshkidschat.app
 
 import android.content.Context
 import android.os.SystemClock
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
@@ -19,6 +20,7 @@ class ParentPinManager(context: Context) {
     )
 
     companion object {
+        private const val TAG = "ParentPinManager"
         private const val KEY_PIN_HASH = "parent_pin_pbkdf2_hash"
         private const val KEY_PIN_SALT = "parent_pin_pbkdf2_salt"
         private const val KEY_PIN_ITERATIONS = "parent_pin_pbkdf2_iter"
@@ -57,7 +59,8 @@ class ParentPinManager(context: Context) {
                 val hashBytes = skf.generateSecret(spec).encoded
                 spec.clearPassword()
                 bytesToHex(hashBytes)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "PBKDF2-Ableitung fehlgeschlagen", e)
                 null
             }
         }
@@ -71,7 +74,8 @@ class ParentPinManager(context: Context) {
                 ByteArray(hex.length / 2) { idx ->
                     hex.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Ungültiger Hex-String für Salt/Hash", e)
                 null
             }
         }

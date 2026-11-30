@@ -310,7 +310,7 @@ class MeshCoreBleManager(private val context: Context) {
             }
             prefs.edit().putString("cached_contacts_json", arr.toString()).apply()
         } catch (e: Exception) {
-            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
+            Log.w(TAG, "Kontakte konnten nicht gespeichert werden", e)
         }
     }
 
@@ -340,7 +340,8 @@ class MeshCoreBleManager(private val context: Context) {
                 }
             }
             result
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Kontakt-Cache nicht lesbar, starte mit leerer Liste", e)
             emptyList()
         }
     }
@@ -431,7 +432,8 @@ class MeshCoreBleManager(private val context: Context) {
                 if (item.isNotBlank()) item else null
             }
             if (list.isNotEmpty()) list else DEFAULT_QUICK_REPLIES
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Schnellantworten nicht lesbar, nutze Standardwerte", e)
             DEFAULT_QUICK_REPLIES
         }
     }
@@ -492,7 +494,7 @@ class MeshCoreBleManager(private val context: Context) {
             }
             prefs.edit().putString("chat_history_json", arr.toString()).apply()
         } catch (e: Exception) {
-            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
+            Log.w(TAG, "Chatverlauf konnte nicht gespeichert werden", e)
         }
     }
 
@@ -513,7 +515,8 @@ class MeshCoreBleManager(private val context: Context) {
                 val statusName = obj.optString("deliveryStatus", DeliveryStatus.DELIVERED.name)
                 val status = try {
                     DeliveryStatus.valueOf(statusName)
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w(TAG, "Ungültiger gespeicherter Zustellstatus, nutze DELIVERED", e)
                     DeliveryStatus.DELIVERED
                 }
                 val normalizedStatus = when (status) {
@@ -558,7 +561,8 @@ class MeshCoreBleManager(private val context: Context) {
                 }
             }
             keptReversed.asReversed()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Chatverlauf nicht lesbar, starte mit leerem Verlauf", e)
             emptyList()
         }
     }
@@ -646,7 +650,8 @@ class MeshCoreBleManager(private val context: Context) {
                 map[k] = obj.optLong(k, 0L)
             }
             map
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Lesezeitstempel nicht lesbar, starte ohne", e)
             emptyMap()
         }
     }
@@ -659,7 +664,7 @@ class MeshCoreBleManager(private val context: Context) {
             }
             prefs.edit().putString("last_read_timestamps_json", obj.toString()).apply()
         } catch (e: Exception) {
-            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
+            Log.w(TAG, "Lesezeitstempel konnten nicht gespeichert werden", e)
         }
     }
 
@@ -786,7 +791,8 @@ class MeshCoreBleManager(private val context: Context) {
 
             NotificationManagerCompat.from(context).notify(notifId, notification)
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Benachrichtigung konnte nicht angezeigt werden", e)
             false
         }
     }
@@ -813,7 +819,8 @@ class MeshCoreBleManager(private val context: Context) {
                     setOnCompletionListener { player ->
                         try {
                             player.release()
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
+                            Log.d(TAG, "MediaPlayer.release fehlgeschlagen", e)
                         }
                         if (activeMediaPlayer === player) {
                             activeMediaPlayer = null
@@ -823,11 +830,13 @@ class MeshCoreBleManager(private val context: Context) {
                     start()
                 }
                 activeMediaPlayer = mp
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Benachrichtigungston per MediaPlayer fehlgeschlagen, nutze Ringtone-Fallback", e)
                 try {
                     val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION) ?: return@launch
                     RingtoneManager.getRingtone(context.applicationContext, uri)?.play()
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w(TAG, "Ringtone-Fallback fehlgeschlagen", e)
                 }
             }
         }
@@ -929,7 +938,7 @@ class MeshCoreBleManager(private val context: Context) {
             bluetoothGatt?.disconnect()
             bluetoothGatt?.close()
         } catch (e: Exception) {
-            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
+            Log.w(TAG, "BLE-GATT close fehlgeschlagen", e)
         }
         bluetoothGatt = null
         rxCharacteristic = null
@@ -941,12 +950,12 @@ class MeshCoreBleManager(private val context: Context) {
         try {
             wifiOut?.close()
         } catch (e: Exception) {
-            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
+            Log.w(TAG, "WLAN-Ausgabestream close fehlgeschlagen", e)
         }
         try {
             wifiSocket?.close()
         } catch (e: Exception) {
-            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
+            Log.w(TAG, "WLAN-Socket close fehlgeschlagen", e)
         }
         wifiOut = null
         wifiSocket = null
@@ -1032,11 +1041,14 @@ class MeshCoreBleManager(private val context: Context) {
                 while (isActive && !newSocket.isClosed && newSocket.isConnected) {
                     val readCount = try {
                         inStream.read(readChunk)
-                    } catch (_: java.net.SocketTimeoutException) {
+                    } catch (e: java.net.SocketTimeoutException) {
+                        Log.d(TAG, "WLAN-Lesen: Timeout", e)
                         -1
-                    } catch (_: java.net.SocketException) {
+                    } catch (e: java.net.SocketException) {
+                        Log.w(TAG, "WLAN-Lesen: Socketfehler, Verbindung wird beendet", e)
                         -1
-                    } catch (_: java.io.IOException) {
+                    } catch (e: java.io.IOException) {
+                        Log.w(TAG, "WLAN-Lesen: IO-Fehler, Verbindung wird beendet", e)
                         -1
                     }
                     if (readCount <= 0) {
@@ -1075,14 +1087,16 @@ class MeshCoreBleManager(private val context: Context) {
                         }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "WLAN-Verbindung/Empfangsschleife abgebrochen", e)
             } finally {
                 val wasManual = manualDisconnect
                 wifiKeepaliveJob?.cancel()
                 wifiKeepaliveJob = null
                 try {
                     socket?.close()
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.d(TAG, "WLAN-Socket close im finally fehlgeschlagen", e)
                 }
                 if (wifiSocket === socket || socket == null) {
                     closeWifiSocketAndStreams()
@@ -1165,7 +1179,8 @@ class MeshCoreBleManager(private val context: Context) {
             withContext(Dispatchers.Main) {
                 try {
                     bluetoothGatt?.close()
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.d(TAG, "GATT close vor Reconnect fehlgeschlagen", e)
                 }
                 bluetoothGatt = null
                 rxCharacteristic = null
@@ -1177,7 +1192,8 @@ class MeshCoreBleManager(private val context: Context) {
                     BluetoothDevice.TRANSPORT_LE
                 )
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Automatischer BLE-Reconnect fehlgeschlagen", e)
             isConnecting = false
         }
     }
@@ -1227,13 +1243,16 @@ class MeshCoreBleManager(private val context: Context) {
         val uuidFilter = ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE_UUID)).build()
         try {
             scanner.startScan(listOf(uuidFilter), settings, scanCallback)
-        } catch (_: SecurityException) {
+        } catch (e: SecurityException) {
+            Log.w(TAG, "BLE-Scan: Berechtigung fehlt", e)
             _connectionState.value = "BLE-Scan durch Berechtigung blockiert"
             return false
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "BLE-Scan mit UUID-Filter fehlgeschlagen, versuche ohne Filter", e)
             try {
                 scanner.startScan(emptyList(), settings, scanCallback)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "BLE-Scan ohne Filter fehlgeschlagen", e)
                 _connectionState.value = "BLE-Scan konnte nicht gestartet werden"
                 return false
             }
@@ -1250,7 +1269,7 @@ class MeshCoreBleManager(private val context: Context) {
         try {
             scanner?.stopScan(scanCallback)
         } catch (e: Exception) {
-            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
+            Log.w(TAG, "BLE-Scan stoppen (leise) fehlgeschlagen", e)
         }
     }
 
@@ -1265,14 +1284,14 @@ class MeshCoreBleManager(private val context: Context) {
             }
             bluetoothAdapter?.bluetoothLeScanner?.stopScan(scanCallback)
         } catch (e: Exception) {
-            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
+            Log.w(TAG, "BLE-Scan stoppen fehlgeschlagen", e)
         }
     }
 
     private fun matchesMeshCoreAdvert(result: ScanResult): Boolean {
         val uuids = result.scanRecord?.serviceUuids
         if (uuids != null && uuids.any { it.uuid == SERVICE_UUID }) return true
-        val devName = try { result.device?.name } catch (_: SecurityException) { null }
+        val devName = try { result.device?.name } catch (e: SecurityException) { Log.d(TAG, "Gerätename nicht lesbar (BLUETOOTH_CONNECT fehlt)", e); null }
             ?: result.scanRecord?.deviceName
         if (!devName.isNullOrBlank() && (devName.contains("MeshCore", ignoreCase = true) || devName.contains("Wio", ignoreCase = true))) {
             return true
@@ -1312,7 +1331,8 @@ class MeshCoreBleManager(private val context: Context) {
         scope.launch(Dispatchers.Main) {
             try {
                 bluetoothGatt?.close()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.d(TAG, "GATT close vor Verbindungsaufbau fehlgeschlagen", e)
             }
             bluetoothGatt = null
             rxCharacteristic = null
@@ -1337,7 +1357,8 @@ class MeshCoreBleManager(private val context: Context) {
                         if (!gatt.requestMtu(185)) {
                             gatt.discoverServices()
                         }
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        Log.w(TAG, "requestMtu fehlgeschlagen, fahre mit discoverServices fort", e)
                         gatt.discoverServices()
                     }
                 }
@@ -1346,14 +1367,15 @@ class MeshCoreBleManager(private val context: Context) {
                 _isConnected.value = false
                 _deviceBatteryPercent.value = null
                 _deviceBatteryMilliVolts.value = null
-        _deviceBatteryUpdatedAtMs.value = null
+                _deviceBatteryUpdatedAtMs.value = null
                 batteryPollJob?.cancel()
                 batteryPollJob = null
                 rxCharacteristic = null
                 resetCommandQueueState(clearQueue = true)
                 try {
                     gatt.close()
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.d(TAG, "gatt.close nach Trennung fehlgeschlagen", e)
                 }
                 if (bluetoothGatt == gatt) {
                     bluetoothGatt = null
@@ -1373,11 +1395,11 @@ class MeshCoreBleManager(private val context: Context) {
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                try { gatt.disconnect() } catch (_: Exception) {}
+                try { gatt.disconnect() } catch (e: Exception) { Log.w(TAG, "gatt.disconnect nach Service-Fehler fehlgeschlagen", e) }
                 return
             }
             val service = gatt.getService(SERVICE_UUID) ?: run {
-                try { gatt.disconnect() } catch (_: Exception) {}
+                try { gatt.disconnect() } catch (e: Exception) { Log.w(TAG, "gatt.disconnect nach Service-Fehler fehlgeschlagen", e) }
                 return
             }
             rxCharacteristic = service.getCharacteristic(RX_CHAR_UUID)
@@ -1584,7 +1606,8 @@ class MeshCoreBleManager(private val context: Context) {
                 }
             }
             map
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Gruppen-Aliase nicht lesbar, starte ohne", e)
             emptyMap()
         }
     }
@@ -1599,7 +1622,7 @@ class MeshCoreBleManager(private val context: Context) {
             }
             prefs.edit().putString("manual_group_aliases_json", obj.toString()).apply()
         } catch (e: Exception) {
-            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
+            Log.w(TAG, "Gruppen-Aliase konnten nicht gespeichert werden", e)
         }
     }
 
@@ -1690,7 +1713,8 @@ class MeshCoreBleManager(private val context: Context) {
             val digest = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(prefixed.toByteArray(Charsets.UTF_8))
             digest.copyOfRange(0, 16)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "SHA-256 für Flood-Scope fehlgeschlagen, nutze Fallback-Schlüssel", e)
             val out = ByteArray(16)
             val raw = prefixed.toByteArray(Charsets.UTF_8)
             System.arraycopy(raw, 0, out, 0, minOf(raw.size, 16))
@@ -1945,7 +1969,8 @@ class MeshCoreBleManager(private val context: Context) {
         return try {
             val digest = java.security.MessageDigest.getInstance("SHA-256").digest(secretBytes)
             digest[0].toInt() and 0xFF
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Kanal-Hash konnte nicht berechnet werden", e)
             null
         }
     }
@@ -2116,7 +2141,8 @@ class MeshCoreBleManager(private val context: Context) {
                         delay(postWriteDelay)
                         processNextCommand()
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w(TAG, "WLAN-Schreiben fehlgeschlagen, Verbindung wird zurückgesetzt", e)
                     resetCommandQueueState(clearQueue = false)
                     closeWifiSocketAndStreams()
                     _isConnected.value = false
@@ -2191,7 +2217,8 @@ class MeshCoreBleManager(private val context: Context) {
                     }
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "BLE-Schreiben fehlgeschlagen, Queue-Status wird zurückgesetzt", e)
             synchronized(queueLock) {
                 awaitingWriteCallback = false
                 awaitingDeviceResponse = false
@@ -2274,7 +2301,7 @@ class MeshCoreBleManager(private val context: Context) {
         if (nowMs - updatedAt > BATTERY_STALE_TIMEOUT_MS) {
             _deviceBatteryPercent.value = null
             _deviceBatteryMilliVolts.value = null
-        _deviceBatteryUpdatedAtMs.value = null
+            _deviceBatteryUpdatedAtMs.value = null
         }
     }
 
@@ -2443,7 +2470,16 @@ class MeshCoreBleManager(private val context: Context) {
                 }
                 enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
             }
-                    else -> Log.d(TAG, "Unbekannter Opcode 0x%02X, Länge %d".format(opcode.toInt() and 0xFF, frame.size))
+            MeshCoreResp.OK -> {
+                Log.v(TAG, "Quittung OK vom Funkgerät")
+            }
+            MeshCoreResp.ERR -> {
+                val errCode = if (frame.size > 1) (frame[1].toInt() and 0xFF) else -1
+                Log.w(TAG, "Funkgerät meldet Fehler (ERR), Fehlercode=$errCode")
+            }
+            else -> {
+                Log.d(TAG, "Unbekannter Opcode 0x%02X, Länge %d".format(opcode.toInt() and 0xFF, frame.size))
+            }
         }
     }
 
