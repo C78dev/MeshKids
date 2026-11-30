@@ -368,38 +368,34 @@ fun MeshKidsApp(
                             }
                         }
                     }
-                    if (isConnected && batteryPercent != null) {
-                        val pct = batteryPercent!!
-                        val isLowBattery = pct <= 30
-                        val batteryColor = if (isLowBattery) Color(0xFFFF5252) else Color(0xFF69F0AE)
-                        val batteryIcon = when {
-                            pct <= 30 -> Icons.Default.BatteryAlert
-                            pct <= 70 -> Icons.Default.Battery3Bar
-                            else -> Icons.Default.BatteryFull
-                        }
-                        Row(
-                            modifier = Modifier
-                                .padding(end = 4.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.Black.copy(alpha = 0.22f))
-                                .padding(horizontal = 6.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Icon(
-                                imageVector = batteryIcon,
-                                contentDescription = "Akku $pct Prozent",
-                                tint = batteryColor,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "$pct%",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = batteryColor,
-                                maxLines = 1
-                            )
-                        }
+                    val pct = if (isConnected) batteryPercent else null
+                    val batteryColor = when {
+                        pct == null -> Color(0xFFB0BEC5)
+                        pct <= 30 -> Color(0xFFFF5252)
+                        else -> Color(0xFF69F0AE)
+                    }
+                    val batteryIcon = when {
+                        pct == null -> Icons.Default.Battery3Bar
+                        pct <= 30 -> Icons.Default.BatteryAlert
+                        pct <= 70 -> Icons.Default.Battery3Bar
+                        else -> Icons.Default.BatteryFull
+                    }
+                    val batteryDesc = when {
+                        pct == null -> "Akku nicht verfügbar"
+                        else -> "Akku $pct Prozent"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 2.dp)
+                            .size(26.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = batteryIcon,
+                            contentDescription = batteryDesc,
+                            tint = batteryColor,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                     IconButton(onClick = { showPinDialog = true }) {
                         Icon(
