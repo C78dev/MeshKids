@@ -207,8 +207,8 @@ class MeshCoreBleManager(private val context: Context) {
         const val WIFI_MAX_FRAME_LEN: Int = 4096
     }
 
-    private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-    private val bluetoothAdapter: BluetoothAdapter? = bluetoothManager.adapter
+    private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    private val bluetoothAdapter: BluetoothAdapter? = bluetoothManager?.adapter
     private var bluetoothGatt: BluetoothGatt? = null
     private var rxCharacteristic: BluetoothGattCharacteristic? = null
 
@@ -310,7 +310,7 @@ class MeshCoreBleManager(private val context: Context) {
             }
             prefs.edit().putString("cached_contacts_json", arr.toString()).apply()
         } catch (e: Exception) {
-            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
+            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
         }
     }
 
@@ -492,7 +492,7 @@ class MeshCoreBleManager(private val context: Context) {
             }
             prefs.edit().putString("chat_history_json", arr.toString()).apply()
         } catch (e: Exception) {
-            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
+            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
         }
     }
 
@@ -659,7 +659,7 @@ class MeshCoreBleManager(private val context: Context) {
             }
             prefs.edit().putString("last_read_timestamps_json", obj.toString()).apply()
         } catch (e: Exception) {
-            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
+            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
         }
     }
 
@@ -929,7 +929,7 @@ class MeshCoreBleManager(private val context: Context) {
             bluetoothGatt?.disconnect()
             bluetoothGatt?.close()
         } catch (e: Exception) {
-            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
+            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
         }
         bluetoothGatt = null
         rxCharacteristic = null
@@ -941,12 +941,12 @@ class MeshCoreBleManager(private val context: Context) {
         try {
             wifiOut?.close()
         } catch (e: Exception) {
-            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
+            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
         }
         try {
             wifiSocket?.close()
         } catch (e: Exception) {
-            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
+            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
         }
         wifiOut = null
         wifiSocket = null
@@ -1250,7 +1250,7 @@ class MeshCoreBleManager(private val context: Context) {
         try {
             scanner?.stopScan(scanCallback)
         } catch (e: Exception) {
-            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
+            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
         }
     }
 
@@ -1265,7 +1265,7 @@ class MeshCoreBleManager(private val context: Context) {
             }
             bluetoothAdapter?.bluetoothLeScanner?.stopScan(scanCallback)
         } catch (e: Exception) {
-            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
+            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
         }
     }
 
@@ -1346,6 +1346,7 @@ class MeshCoreBleManager(private val context: Context) {
                 _isConnected.value = false
                 _deviceBatteryPercent.value = null
                 _deviceBatteryMilliVolts.value = null
+        _deviceBatteryUpdatedAtMs.value = null
                 batteryPollJob?.cancel()
                 batteryPollJob = null
                 rxCharacteristic = null
@@ -1598,7 +1599,7 @@ class MeshCoreBleManager(private val context: Context) {
             }
             prefs.edit().putString("manual_group_aliases_json", obj.toString()).apply()
         } catch (e: Exception) {
-            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
+            Log.w(TAG, "Ausnahme in MeshCoreBleManager", e)
         }
     }
 
@@ -2273,6 +2274,7 @@ class MeshCoreBleManager(private val context: Context) {
         if (nowMs - updatedAt > BATTERY_STALE_TIMEOUT_MS) {
             _deviceBatteryPercent.value = null
             _deviceBatteryMilliVolts.value = null
+        _deviceBatteryUpdatedAtMs.value = null
         }
     }
 
@@ -2441,6 +2443,7 @@ class MeshCoreBleManager(private val context: Context) {
                 }
                 enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
             }
+                    else -> Log.d(TAG, "Unbekannter Opcode 0x%02X, Länge %d".format(opcode.toInt() and 0xFF, frame.size))
         }
     }
 
