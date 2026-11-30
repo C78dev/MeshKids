@@ -19,6 +19,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.media.RingtoneManager
 import android.os.Build
+import android.util.Log
 import android.os.ParcelUuid
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -101,10 +102,38 @@ class MeshCoreBleManager(private val context: Context) {
         const val CHANNEL_SEND_MIN_SPACING_MS: Long = 2_500L
         const val SCOPE_TO_MSG_GAP_MS: Long = 220L
         const val RECONNECT_INTERVAL_MS: Long = 4_000L
-        const val APP_VERSION: String = "2.9"
+        const val APP_VERSION: String = "2.10"
         const val MAX_CHANNELS: Int = 32
         const val MAX_MESSAGES_PER_TARGET: Int = 20
         const val MAX_TEXT_BYTES: Int = 160
+
+        object MeshCoreCmd {
+            const val APP_START: Byte = 0x01
+            const val SEND_TXT_MSG: Byte = 0x02
+            const val SEND_CHANNEL_TXT_MSG: Byte = 0x03
+            const val GET_CONTACTS: Byte = 0x04
+            const val SET_DEVICE_TIME: Byte = 0x06
+            const val SEND_SELF_ADVERT: Byte = 0x07
+            const val SET_ADVERT_NAME: Byte = 0x08
+            const val SYNC_NEXT_MESSAGE: Byte = 0x0A
+            const val GET_BATT_AND_STORAGE: Byte = 0x14
+            const val GET_CHANNEL: Byte = 0x1F
+            const val SET_FLOOD_SCOPE: Byte = 0x36
+        }
+
+        object MeshCoreResp {
+            const val OK: Byte = 0x00
+            const val ERR: Byte = 0x01
+            const val CONTACT: Byte = 0x03
+            const val CODE_SENT: Byte = 0x06
+            const val CONTACT_MSG_RECV: Byte = 0x07
+            const val CHANNEL_MSG_RECV: Byte = 0x08
+            const val CONTACT_MSG_RECV_V3: Byte = 0x10
+            const val CHANNEL_MSG_RECV_V3: Byte = 0x11
+            const val CHANNEL_INFO: Byte = 0x12
+            const val BATT_AND_STORAGE: Byte = 0x0C
+            const val SELF_INFO: Byte = 0x05
+        }
 
         fun String.takeUtf8Bytes(maxBytes: Int): String {
             if (maxBytes <= 0 || isEmpty()) return ""
@@ -161,34 +190,14 @@ class MeshCoreBleManager(private val context: Context) {
         val TX_CHAR_UUID: UUID = UUID.fromString("6E400003-B5A3-F393-E0A9-E50E24DCCA9E")
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
-        const val CMD_APP_START: Byte = 0x01
-        const val CMD_SEND_TXT_MSG: Byte = 0x02
-        const val CMD_SEND_CHANNEL_TXT_MSG: Byte = 0x03
-        const val CMD_GET_CONTACTS: Byte = 0x04
-        const val CMD_SET_DEVICE_TIME: Byte = 0x06
-        const val CMD_SEND_SELF_ADVERT: Byte = 0x07
-        const val CMD_SET_ADVERT_NAME: Byte = 0x08
-        const val CMD_SYNC_NEXT_MESSAGE: Byte = 0x0A
-        const val CMD_GET_BATT_AND_STORAGE: Byte = 0x14
-        const val CMD_GET_CHANNEL: Byte = 0x1F
-        const val CMD_SET_FLOOD_SCOPE: Byte = 0x36
 
-        const val RESP_OK: Byte = 0x00
-        const val RESP_ERR: Byte = 0x01
-        const val RESP_CONTACT: Byte = 0x03
-        const val RESP_CODE_SENT: Byte = 0x06
-        const val RESP_CONTACT_MSG_RECV: Byte = 0x07
-        const val RESP_CHANNEL_MSG_RECV: Byte = 0x08
-        const val RESP_CONTACT_MSG_RECV_V3: Byte = 0x10
-        const val RESP_CHANNEL_MSG_RECV_V3: Byte = 0x11
-        const val RESP_CHANNEL_INFO: Byte = 0x12
-        const val RESP_BATT_AND_STORAGE: Byte = 0x14
         const val BATTERY_POLL_INTERVAL_MS: Long = 60_000L
+        const val BATTERY_STALE_TIMEOUT_MS: Long = 180_000L
+        private const val TAG = "MeshCoreBleManager"
 
         const val PUSH_SEND_CONFIRMED: Byte = 0x82.toByte()
         const val PUSH_MSG_WAITING: Byte = 0x83.toByte()
         const val PUSH_LOG_RX_DATA: Byte = 0x88.toByte()
-        const val RESP_SELF_INFO: Byte = 0x05
         const val DEFAULT_WIFI_PORT: Int = 5000
         const val WIFI_CONNECT_TIMEOUT_MS: Int = 4000
         const val WIFI_KEEPALIVE_INTERVAL_MS: Long = 35_000L
@@ -300,7 +309,8 @@ class MeshCoreBleManager(private val context: Context) {
                 arr.put(obj)
             }
             prefs.edit().putString("cached_contacts_json", arr.toString()).apply()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
         }
     }
 
@@ -370,6 +380,9 @@ class MeshCoreBleManager(private val context: Context) {
 
     private val _deviceBatteryMilliVolts = MutableStateFlow<Int?>(null)
     val deviceBatteryMilliVolts: StateFlow<Int?> = _deviceBatteryMilliVolts
+
+    private val _deviceBatteryUpdatedAtMs = MutableStateFlow<Long?>(null)
+    val deviceBatteryUpdatedAtMs: StateFlow<Long?> = _deviceBatteryUpdatedAtMs
 
     private var wifiSocket: java.net.Socket? = null
     private var wifiOut: java.io.OutputStream? = null
@@ -478,7 +491,8 @@ class MeshCoreBleManager(private val context: Context) {
                 arr.put(obj)
             }
             prefs.edit().putString("chat_history_json", arr.toString()).apply()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
         }
     }
 
@@ -644,7 +658,8 @@ class MeshCoreBleManager(private val context: Context) {
                 obj.put(k, v)
             }
             prefs.edit().putString("last_read_timestamps_json", obj.toString()).apply()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
         }
     }
 
@@ -881,6 +896,7 @@ class MeshCoreBleManager(private val context: Context) {
         _isConnected.value = false
         _deviceBatteryPercent.value = null
         _deviceBatteryMilliVolts.value = null
+        _deviceBatteryUpdatedAtMs.value = null
         batteryPollJob?.cancel()
         batteryPollJob = null
         resetCommandQueueState(clearQueue = true)
@@ -912,7 +928,8 @@ class MeshCoreBleManager(private val context: Context) {
             stopScan()
             bluetoothGatt?.disconnect()
             bluetoothGatt?.close()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
         }
         bluetoothGatt = null
         rxCharacteristic = null
@@ -923,11 +940,13 @@ class MeshCoreBleManager(private val context: Context) {
     private fun closeWifiSocketAndStreams() {
         try {
             wifiOut?.close()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
         }
         try {
             wifiSocket?.close()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
         }
         wifiOut = null
         wifiSocket = null
@@ -958,7 +977,7 @@ class MeshCoreBleManager(private val context: Context) {
                 }
                 val epochSec = (System.currentTimeMillis() / 1000L).toInt()
                 val keepaliveCmd = ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN)
-                    .put(CMD_SET_DEVICE_TIME)
+                    .put(MeshCoreCmd.SET_DEVICE_TIME)
                     .putInt(epochSec)
                     .array()
                 enqueueCommand(keepaliveCmd)
@@ -1230,7 +1249,8 @@ class MeshCoreBleManager(private val context: Context) {
     private fun stopScanQuietly(scanner: android.bluetooth.le.BluetoothLeScanner?) {
         try {
             scanner?.stopScan(scanCallback)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
         }
     }
 
@@ -1244,7 +1264,8 @@ class MeshCoreBleManager(private val context: Context) {
                 if (!hasScan) return
             }
             bluetoothAdapter?.bluetoothLeScanner?.stopScan(scanCallback)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
         }
     }
 
@@ -1428,7 +1449,7 @@ class MeshCoreBleManager(private val context: Context) {
             }
             if (!waitResponse) {
                 val raw = finishedCmd?.data
-                val postWriteDelay = if (raw != null && raw.isNotEmpty() && raw[0] == CMD_SET_FLOOD_SCOPE) {
+                val postWriteDelay = if (raw != null && raw.isNotEmpty() && raw[0] == MeshCoreCmd.SET_FLOOD_SCOPE) {
                     SCOPE_TO_MSG_GAP_MS
                 } else {
                     60L
@@ -1440,9 +1461,20 @@ class MeshCoreBleManager(private val context: Context) {
             }
         }
 
+        @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-            if (characteristic.uuid == TX_CHAR_UUID) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && characteristic.uuid == TX_CHAR_UUID) {
                 handleIncomingFrame(characteristic.value)
+            }
+        }
+
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray
+        ) {
+            if (characteristic.uuid == TX_CHAR_UUID) {
+                handleIncomingFrame(value)
             }
         }
     }
@@ -1487,7 +1519,7 @@ class MeshCoreBleManager(private val context: Context) {
     }
 
     fun requestDeviceBattery() {
-        enqueueCommand(byteArrayOf(CMD_GET_BATT_AND_STORAGE), expectsDeviceResponse = true)
+        enqueueCommand(byteArrayOf(MeshCoreCmd.GET_BATT_AND_STORAGE), expectsDeviceResponse = true)
     }
 
     private fun startBatteryPolling() {
@@ -1503,7 +1535,7 @@ class MeshCoreBleManager(private val context: Context) {
 
     private fun initializeMeshCoreSession() {
         val appStart = ByteBuffer.allocate(8).apply {
-            put(CMD_APP_START)
+            put(MeshCoreCmd.APP_START)
             put(0x08)
             put(ByteArray(6))
         }.array()
@@ -1511,7 +1543,7 @@ class MeshCoreBleManager(private val context: Context) {
 
         val epochSec = (System.currentTimeMillis() / 1000L).toInt()
         val timeCmd = ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put(CMD_SET_DEVICE_TIME)
+            put(MeshCoreCmd.SET_DEVICE_TIME)
             putInt(epochSec)
         }.array()
         enqueueCommand(timeCmd, expectsDeviceResponse = true)
@@ -1519,21 +1551,21 @@ class MeshCoreBleManager(private val context: Context) {
         requestDeviceBattery()
         syncContacts()
         syncChannelsFromDevice()
-        enqueueCommand(byteArrayOf(CMD_SYNC_NEXT_MESSAGE))
+        enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
         startBatteryPolling()
     }
 
     fun sendAdvertNow() {
-        enqueueCommand(byteArrayOf(CMD_SEND_SELF_ADVERT, 0x01))
+        enqueueCommand(byteArrayOf(MeshCoreCmd.SEND_SELF_ADVERT, 0x01))
     }
 
     fun syncContacts() {
-        enqueueCommand(byteArrayOf(CMD_GET_CONTACTS))
+        enqueueCommand(byteArrayOf(MeshCoreCmd.GET_CONTACTS))
     }
 
     fun syncChannelsFromDevice() {
         for (idx in 0 until MAX_CHANNELS) {
-            enqueueCommand(byteArrayOf(CMD_GET_CHANNEL, idx.toByte()), expectsDeviceResponse = true)
+            enqueueCommand(byteArrayOf(MeshCoreCmd.GET_CHANNEL, idx.toByte()), expectsDeviceResponse = true)
         }
     }
 
@@ -1565,7 +1597,8 @@ class MeshCoreBleManager(private val context: Context) {
                 }
             }
             prefs.edit().putString("manual_group_aliases_json", obj.toString()).apply()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Fehler in MeshCoreBleManager", e)
         }
     }
 
@@ -1667,7 +1700,7 @@ class MeshCoreBleManager(private val context: Context) {
     private fun buildFloodScopePacket(regionScope: String): ByteArray {
         val key16 = deriveFloodScopeKey16(regionScope)
         val cmd = ByteArray(18)
-        cmd[0] = CMD_SET_FLOOD_SCOPE
+        cmd[0] = MeshCoreCmd.SET_FLOOD_SCOPE
         cmd[1] = 0x00
         System.arraycopy(key16, 0, cmd, 2, 16)
         return cmd
@@ -1687,7 +1720,7 @@ class MeshCoreBleManager(private val context: Context) {
 
     fun requestDeviceNodeName() {
         val appStart = ByteBuffer.allocate(8).apply {
-            put(CMD_APP_START)
+            put(MeshCoreCmd.APP_START)
             put(0x08)
             put(ByteArray(6))
         }.array()
@@ -1701,7 +1734,7 @@ class MeshCoreBleManager(private val context: Context) {
         _deviceNodeName.value = cleanName
         val nameBytes = cleanName.toByteArray(Charsets.UTF_8)
         val cmd = ByteArray(1 + nameBytes.size)
-        cmd[0] = CMD_SET_ADVERT_NAME
+        cmd[0] = MeshCoreCmd.SET_ADVERT_NAME
         System.arraycopy(nameBytes, 0, cmd, 1, nameBytes.size)
         enqueueCommand(cmd)
         requestDeviceNodeName()
@@ -1729,7 +1762,7 @@ class MeshCoreBleManager(private val context: Context) {
 
                 fun buildDirectPacket(tagEpochSec: Int, attemptIndex: Int): ByteArray {
                     val buffer = ByteBuffer.allocate(1 + 1 + 1 + 4 + 6 + textBytes.size).order(ByteOrder.LITTLE_ENDIAN)
-                    buffer.put(CMD_SEND_TXT_MSG)
+                    buffer.put(MeshCoreCmd.SEND_TXT_MSG)
                     buffer.put(0x00)
                     buffer.put(attemptIndex.coerceIn(0, 255).toByte())
                     buffer.putInt(tagEpochSec)
@@ -1792,7 +1825,7 @@ class MeshCoreBleManager(private val context: Context) {
 
                 fun buildChannelPacket(txEpochSec: Int): ByteArray {
                     val buffer = ByteBuffer.allocate(1 + 1 + 1 + 4 + textBytes.size).order(ByteOrder.LITTLE_ENDIAN)
-                    buffer.put(CMD_SEND_CHANNEL_TXT_MSG)
+                    buffer.put(MeshCoreCmd.SEND_CHANNEL_TXT_MSG)
                     buffer.put(0x00)
                     buffer.put(channel.index.toByte())
                     buffer.putInt(txEpochSec)
@@ -1869,7 +1902,7 @@ class MeshCoreBleManager(private val context: Context) {
     private var lastSentDirectMsgId: String? = null
 
     private fun assignExpectedAckFromSentResponse(frame: ByteArray) {
-        // RESP_CODE_SENT (0x06): [0]=0x06, [1]=isFlood, [2..5]=expected_ack (uint32 LE), [6..9]=est_timeout
+        // MeshCoreResp.CODE_SENT (0x06): [0]=0x06, [1]=isFlood, [2..5]=expected_ack (uint32 LE), [6..9]=est_timeout
         if (frame.size < 6) return
         val expectedAck = ByteBuffer.wrap(frame, 2, 4).order(ByteOrder.LITTLE_ENDIAN).int
         val msgId = lastSentDirectMsgId ?: return
@@ -2074,7 +2107,7 @@ class MeshCoreBleManager(private val context: Context) {
                             isWriting = false
                             activeCommand = null
                         }
-                        val postWriteDelay = if (next.data.isNotEmpty() && next.data[0] == CMD_SET_FLOOD_SCOPE) {
+                        val postWriteDelay = if (next.data.isNotEmpty() && next.data[0] == MeshCoreCmd.SET_FLOOD_SCOPE) {
                             SCOPE_TO_MSG_GAP_MS
                         } else {
                             60L
@@ -2225,40 +2258,59 @@ class MeshCoreBleManager(private val context: Context) {
 
     private fun applyBatteryVoltageFromBytes(frame: ByteArray, offset: Int) {
         if (offset < 0 || frame.size < offset + 2) return
-        val b0 = frame[offset].toInt() and 0xFF
-        val b1 = frame[offset + 1].toInt() and 0xFF
-        val leMv = b0 or (b1 shl 8)
-        val beMv = (b0 shl 8) or b1
-        val validMv = when {
-            leMv in 2500..5500 -> leMv
-            beMv in 2500..5500 -> beMv
-            else -> null
+        val mv = (frame[offset].toInt() and 0xFF) or ((frame[offset + 1].toInt() and 0xFF) shl 8)
+        if (mv in 2500..5500) {
+            _deviceBatteryMilliVolts.value = mv
+            _deviceBatteryPercent.value = milliVoltsToPercent(mv)
+            _deviceBatteryUpdatedAtMs.value = System.currentTimeMillis()
+        } else {
+            Log.w(TAG, "Unplausible battery voltage received: ${mv}mV (frame len=${frame.size})")
         }
-        if (validMv != null) {
-            _deviceBatteryMilliVolts.value = validMv
-            _deviceBatteryPercent.value = milliVoltsToPercent(validMv)
+    }
+
+    fun expireStaleBatteryIfNeeded(nowMs: Long = System.currentTimeMillis()) {
+        val updatedAt = _deviceBatteryUpdatedAtMs.value ?: return
+        if (nowMs - updatedAt > BATTERY_STALE_TIMEOUT_MS) {
+            _deviceBatteryPercent.value = null
+            _deviceBatteryMilliVolts.value = null
         }
     }
 
     private fun milliVoltsToPercent(mv: Int): Int {
-        if (mv <= 3300) return 0
-        if (mv >= 4200) return 100
-        return (((mv - 3300) * 100f) / 900f).toInt().coerceIn(0, 100)
+        val curve = arrayOf(
+            3300 to 0,
+            3600 to 15,
+            3700 to 50,
+            3800 to 72,
+            3950 to 88,
+            4200 to 100
+        )
+        if (mv <= curve.first().first) return curve.first().second
+        if (mv >= curve.last().first) return curve.last().second
+        for (i in 0 until curve.size - 1) {
+            val (v0, p0) = curve[i]
+            val (v1, p1) = curve[i + 1]
+            if (mv in v0..v1) {
+                val ratio = (mv - v0).toFloat() / (v1 - v0).toFloat()
+                return (p0 + ratio * (p1 - p0)).toInt().coerceIn(0, 100)
+            }
+        }
+        return 0
     }
 
     private fun handleIncomingFrame(frame: ByteArray) {
         if (frame.isEmpty()) return
         val opcode = frame[0]
-        if (opcode == RESP_OK || opcode == RESP_ERR || opcode == RESP_SELF_INFO ||
-            opcode == RESP_CODE_SENT || opcode == RESP_CHANNEL_INFO || opcode == RESP_BATT_AND_STORAGE
+        if (opcode == MeshCoreResp.OK || opcode == MeshCoreResp.ERR || opcode == MeshCoreResp.SELF_INFO ||
+            opcode == MeshCoreResp.CODE_SENT || opcode == MeshCoreResp.CHANNEL_INFO || opcode == MeshCoreResp.BATT_AND_STORAGE
         ) {
             releaseCommandLockAndContinue()
         }
         when (opcode) {
-            RESP_CODE_SENT -> {
+            MeshCoreResp.CODE_SENT -> {
                 assignExpectedAckFromSentResponse(frame)
             }
-            RESP_BATT_AND_STORAGE -> {
+            MeshCoreResp.BATT_AND_STORAGE -> {
                 applyBatteryVoltageFromBytes(frame, 1)
             }
             PUSH_SEND_CONFIRMED -> {
@@ -2268,16 +2320,13 @@ class MeshCoreBleManager(private val context: Context) {
                 markDirectMessageDelivered(ackTag)
             }
             PUSH_MSG_WAITING -> {
-                enqueueCommand(byteArrayOf(CMD_SYNC_NEXT_MESSAGE))
+                enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
             }
             PUSH_LOG_RX_DATA -> {
                 handleRepeaterRxEcho(frame)
             }
-            RESP_SELF_INFO -> {
+            MeshCoreResp.SELF_INFO -> {
                 val nameOffset = if (frame.size > 58) 58 else 53
-                if (nameOffset >= 53) {
-                    applyBatteryVoltageFromBytes(frame, 51)
-                }
                 if (frame.size > nameOffset) {
                     val nameBytes = frame.copyOfRange(nameOffset, frame.size)
                     val decoded = decodeCleanUtf8(nameBytes).take(31)
@@ -2293,7 +2342,7 @@ class MeshCoreBleManager(private val context: Context) {
                     }
                 }
             }
-            RESP_CONTACT -> {
+            MeshCoreResp.CONTACT -> {
                 if (frame.size >= 132) {
                     val nodeType = if (frame.size > 33) (frame[33].toInt() and 0xFF) else 1
                     val prefixBytes = frame.copyOfRange(1, 7)
@@ -2320,7 +2369,7 @@ class MeshCoreBleManager(private val context: Context) {
                     }
                 }
             }
-            RESP_CHANNEL_INFO -> {
+            MeshCoreResp.CHANNEL_INFO -> {
                 if (frame.size >= 34) {
                     val idx = frame[1].toInt() and 0xFF
                     if (idx in 0 until MAX_CHANNELS) {
@@ -2356,41 +2405,41 @@ class MeshCoreBleManager(private val context: Context) {
                     }
                 }
             }
-            RESP_CONTACT_MSG_RECV -> {
+            MeshCoreResp.CONTACT_MSG_RECV -> {
                 if (frame.size > 13) {
                     val prefixHex = frame.copyOfRange(1, 7).joinToString("") { "%02x".format(it) }
                     val tsMs = extractEpochMs(frame, 9)
                     val text = decodeCleanUtf8(frame.copyOfRange(13, frame.size))
                     if (text.isNotBlank()) addIncomingContactMessageIfAllowed(prefixHex, text, tsMs)
                 }
-                enqueueCommand(byteArrayOf(CMD_SYNC_NEXT_MESSAGE))
+                enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
             }
-            RESP_CONTACT_MSG_RECV_V3 -> {
+            MeshCoreResp.CONTACT_MSG_RECV_V3 -> {
                 if (frame.size > 16) {
                     val prefixHex = frame.copyOfRange(4, 10).joinToString("") { "%02x".format(it) }
                     val tsMs = extractEpochMs(frame, 12)
                     val text = decodeCleanUtf8(frame.copyOfRange(16, frame.size))
                     if (text.isNotBlank()) addIncomingContactMessageIfAllowed(prefixHex, text, tsMs)
                 }
-                enqueueCommand(byteArrayOf(CMD_SYNC_NEXT_MESSAGE))
+                enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
             }
-            RESP_CHANNEL_MSG_RECV -> {
+            MeshCoreResp.CHANNEL_MSG_RECV -> {
                 if (frame.size > 8) {
                     val chIdx = frame[1].toInt() and 0xFF
                     val tsMs = extractEpochMs(frame, 4)
                     val rawText = decodeCleanUtf8(frame.copyOfRange(8, frame.size))
                     if (rawText.isNotBlank()) addIncomingChannelMessageIfAllowed(chIdx, rawText, tsMs)
                 }
-                enqueueCommand(byteArrayOf(CMD_SYNC_NEXT_MESSAGE))
+                enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
             }
-            RESP_CHANNEL_MSG_RECV_V3 -> {
+            MeshCoreResp.CHANNEL_MSG_RECV_V3 -> {
                 if (frame.size > 11) {
                     val chIdx = frame[4].toInt() and 0xFF
                     val tsMs = extractEpochMs(frame, 7)
                     val rawText = decodeCleanUtf8(frame.copyOfRange(11, frame.size))
                     if (rawText.isNotBlank()) addIncomingChannelMessageIfAllowed(chIdx, rawText, tsMs)
                 }
-                enqueueCommand(byteArrayOf(CMD_SYNC_NEXT_MESSAGE))
+                enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
             }
         }
     }

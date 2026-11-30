@@ -27,8 +27,8 @@ class MeshCoreForegroundService : Service() {
     companion object {
         const val CHANNEL_ID_CONNECTION = "meshkids_connection_channel"
         const val NOTIFICATION_ID_FOREGROUND = 1001
-        const val ACTION_START = "com.example.meshkids.action.START_FOREGROUND_SERVICE"
-        const val ACTION_STOP = "com.example.meshkids.action.STOP_FOREGROUND_SERVICE"
+        const val ACTION_START = "de.meshkidschat.app.action.START_FOREGROUND_SERVICE"
+        const val ACTION_STOP = "de.meshkidschat.app.action.STOP_FOREGROUND_SERVICE"
 
         @Volatile
         private var sharedManagerInstance: MeshCoreBleManager? = null

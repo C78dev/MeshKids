@@ -190,7 +190,18 @@ fun MeshKidsApp(
     val alertCounter by bleManager.incomingAlertCounter.collectAsState()
     val messages by bleManager.messages.collectAsState()
     val batteryPercent by bleManager.deviceBatteryPercent.collectAsState()
+    val batteryMilliVolts by bleManager.deviceBatteryMilliVolts.collectAsState()
+    val batteryUpdatedAtMs by bleManager.deviceBatteryUpdatedAtMs.collectAsState()
     val deviceNodeName by bleManager.deviceNodeName.collectAsState()
+    var showBatteryInfoDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isConnected, batteryUpdatedAtMs) {
+        if (!isConnected) return@LaunchedEffect
+        while (true) {
+            bleManager.expireStaleBatteryIfNeeded()
+            delay(15_000L)
+        }
+    }
 
     val allowedTargets = remember(allContacts, allChannels, messages, unreadTargetIds) {
         val channelTargets = allChannels.filter { it.isAllowedForKid }.map {
@@ -265,6 +276,30 @@ fun MeshKidsApp(
             showPinDialog -> showPinDialog = false
             selectedTargetId != null -> selectedTargetId = null
         }
+    }
+
+    if (showBatteryInfoDialog) {
+        val diagText = when {
+            !isConnected -> "Keine aktive Verbindung zum Funkgerät ($connectionState)."
+            batteryMilliVolts == null || batteryPercent == null ->
+                "Noch keine gültige Akku-Antwort vom Funkgerät erhalten."
+            else -> {
+                val voltsFormatted = "%.2f V".format(batteryMilliVolts!! / 1000f)
+                val ageSec = batteryUpdatedAtMs?.let { ((System.currentTimeMillis() - it) / 1000L).coerceAtLeast(0L) }
+                val ageInfo = if (ageSec != null) " (vor ${ageSec}s aktualisiert)" else ""
+                "Akkustand: $batteryPercent% ($voltsFormatted)$ageInfo"
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showBatteryInfoDialog = false },
+            title = { Text("Funkgerät-Akku") },
+            text = { Text(diagText) },
+            confirmButton = {
+                TextButton(onClick = { showBatteryInfoDialog = false }) {
+                    Text("OK")
+                }
+            }
+        )
     }
 
     if (showPinDialog) {
@@ -387,7 +422,9 @@ fun MeshKidsApp(
                     Box(
                         modifier = Modifier
                             .padding(end = 2.dp)
-                            .size(26.dp),
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable { showBatteryInfoDialog = true },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
