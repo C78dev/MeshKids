@@ -25,6 +25,7 @@ import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -86,7 +87,7 @@ data class ChatMessage(
     val text: String,
     val isFromMe: Boolean,
     val deliveryStatus: DeliveryStatus = DeliveryStatus.SENDING,
-    val expectedAckTag: Int? = null,
+    val expectedAckTags: List<Int> = emptyList(),
     val timestamp: Long = System.currentTimeMillis()
 )
 
@@ -168,15 +169,21 @@ class MeshCoreBleManager(private val context: Context) {
         const val CMD_SEND_SELF_ADVERT: Byte = 0x07
         const val CMD_SET_ADVERT_NAME: Byte = 0x08
         const val CMD_SYNC_NEXT_MESSAGE: Byte = 0x0A
+        const val CMD_GET_BATT_AND_STORAGE: Byte = 0x14
         const val CMD_GET_CHANNEL: Byte = 0x1F
         const val CMD_SET_FLOOD_SCOPE: Byte = 0x36
 
+        const val RESP_OK: Byte = 0x00
+        const val RESP_ERR: Byte = 0x01
         const val RESP_CONTACT: Byte = 0x03
+        const val RESP_CODE_SENT: Byte = 0x06
         const val RESP_CONTACT_MSG_RECV: Byte = 0x07
         const val RESP_CHANNEL_MSG_RECV: Byte = 0x08
         const val RESP_CONTACT_MSG_RECV_V3: Byte = 0x10
         const val RESP_CHANNEL_MSG_RECV_V3: Byte = 0x11
         const val RESP_CHANNEL_INFO: Byte = 0x12
+        const val RESP_BATT_AND_STORAGE: Byte = 0x14
+        const val BATTERY_POLL_INTERVAL_MS: Long = 60_000L
 
         const val PUSH_SEND_CONFIRMED: Byte = 0x82.toByte()
         const val PUSH_MSG_WAITING: Byte = 0x83.toByte()
@@ -210,20 +217,61 @@ class MeshCoreBleManager(private val context: Context) {
         val text: String,
         val createdAtMs: Long
     )
-    private var manualDisconnect = false
-    private var isConnecting = false
-    private var connectAttemptStartedAtMs = 0L
-
-    private val commandQueue = ConcurrentLinkedDeque<ByteArray>()
-    @Volatile
-    private var lastWrittenCommand: ByteArray? = null
-    @Volatile
-    private var lastWriteRetried: Boolean = false
-    private var isWriting = false
-    private var awaitingCommandAck = false
-    private var ackTimeoutJob: Job? = null
+    private data class QueuedCommand(
+        val data: ByteArray,
+        val directMsgId: String? = null,
+        val expectsDeviceResponse: Boolean = false
+    )
 
     private val prefs = context.getSharedPreferences("meshkids_prefs", Context.MODE_PRIVATE)
+
+    @Volatile
+    private var manualDisconnect: Boolean = prefs.getBoolean("manual_disconnect", false)
+    @Volatile
+    private var isConnecting = false
+    @Volatile
+    private var connectAttemptStartedAtMs = 0L
+
+    private val queueLock = Any()
+    private val commandQueue = ConcurrentLinkedDeque<QueuedCommand>()
+    @Volatile
+    private var activeCommand: QueuedCommand? = null
+    @Volatile
+    private var lastWriteRetried: Boolean = false
+    @Volatile
+    private var isWriting = false
+    @Volatile
+    private var awaitingWriteCallback = false
+    @Volatile
+    private var awaitingDeviceResponse = false
+    private var writeTimeoutJob: Job? = null
+    private var responseTimeoutJob: Job? = null
+    private var batteryPollJob: Job? = null
+
+    @Volatile
+    private var activeChatTargetId: String? = null
+
+    fun setActiveChatTargetId(targetId: String?) {
+        activeChatTargetId = targetId
+        if (!targetId.isNullOrBlank()) {
+            markTargetRead(targetId)
+        }
+    }
+
+    fun isManualDisconnect(): Boolean = manualDisconnect
+
+    fun hasSavedConnectionTarget(): Boolean {
+        return if (_connectionMode.value == "WIFI") {
+            normalizeHostInput(_wifiHostOrDyndns.value).isNotEmpty()
+        } else {
+            !prefs.getString("saved_mac", null).isNullOrBlank()
+        }
+    }
+
+    private fun setManualDisconnectPersisted(value: Boolean) {
+        manualDisconnect = value
+        prefs.edit().putBoolean("manual_disconnect", value).apply()
+    }
 
     private val _connectionState = MutableStateFlow("Getrennt")
     val connectionState: StateFlow<String> = _connectionState
@@ -317,6 +365,12 @@ class MeshCoreBleManager(private val context: Context) {
     private val _deviceNodeName = MutableStateFlow(prefs.getString("device_node_name", "") ?: "")
     val deviceNodeName: StateFlow<String> = _deviceNodeName
 
+    private val _deviceBatteryPercent = MutableStateFlow<Int?>(null)
+    val deviceBatteryPercent: StateFlow<Int?> = _deviceBatteryPercent
+
+    private val _deviceBatteryMilliVolts = MutableStateFlow<Int?>(null)
+    val deviceBatteryMilliVolts: StateFlow<Int?> = _deviceBatteryMilliVolts
+
     private var wifiSocket: java.net.Socket? = null
     private var wifiOut: java.io.OutputStream? = null
     private var wifiReaderJob: Job? = null
@@ -397,13 +451,19 @@ class MeshCoreBleManager(private val context: Context) {
     }
 
     private fun updateMessages(transform: (List<ChatMessage>) -> List<ChatMessage>) {
-        _messages.value = trimAndPersistMessages(transform(_messages.value))
+        _messages.update { current ->
+            trimAndPersistMessages(transform(current))
+        }
     }
 
     private fun saveMessagesToPrefs(list: List<ChatMessage>) {
         try {
             val arr = JSONArray()
             for (msg in list) {
+                val ackArr = JSONArray()
+                for (tag in msg.expectedAckTags) {
+                    ackArr.put(tag)
+                }
                 val obj = JSONObject().apply {
                     put("id", msg.id)
                     put("targetId", msg.targetId)
@@ -412,7 +472,7 @@ class MeshCoreBleManager(private val context: Context) {
                     put("text", msg.text)
                     put("isFromMe", msg.isFromMe)
                     put("deliveryStatus", msg.deliveryStatus.name)
-                    put("expectedAckTag", msg.expectedAckTag ?: JSONObject.NULL)
+                    put("expectedAckTags", ackArr)
                     put("timestamp", msg.timestamp)
                 }
                 arr.put(obj)
@@ -447,7 +507,17 @@ class MeshCoreBleManager(private val context: Context) {
                     DeliveryStatus.GROUP_WAITING_REPEATER -> DeliveryStatus.GROUP_SENT
                     else -> status
                 }
-                val ackTag = if (obj.isNull("expectedAckTag")) null else obj.optInt("expectedAckTag", 0).takeIf { it != 0 }
+                val ackTags = ArrayList<Int>()
+                val ackArr = obj.optJSONArray("expectedAckTags")
+                if (ackArr != null) {
+                    for (k in 0 until ackArr.length()) {
+                        val t = ackArr.optInt(k, 0)
+                        if (t != 0 && !ackTags.contains(t)) ackTags.add(t)
+                    }
+                } else if (!obj.isNull("expectedAckTag")) {
+                    val legacyTag = obj.optInt("expectedAckTag", 0)
+                    if (legacyTag != 0) ackTags.add(legacyTag)
+                }
                 val timestamp = obj.optLong("timestamp", System.currentTimeMillis())
                 parsed.add(
                     ChatMessage(
@@ -458,7 +528,7 @@ class MeshCoreBleManager(private val context: Context) {
                         text = text,
                         isFromMe = isFromMe,
                         deliveryStatus = normalizedStatus,
-                        expectedAckTag = ackTag,
+                        expectedAckTags = ackTags,
                         timestamp = timestamp
                     )
                 )
@@ -605,14 +675,36 @@ class MeshCoreBleManager(private val context: Context) {
 
     private var nextIncomingNotificationId: Int = 2000
 
+    private fun removeUnreadTargetId(targetId: String) {
+        if (_unreadTargetIds.value.contains(targetId)) {
+            val updated = _unreadTargetIds.value - targetId
+            saveUnreadTargetIds(updated)
+            _unreadTargetIds.value = updated
+        }
+    }
+
+    private fun clearAllUnreadTargetIds() {
+        if (_unreadTargetIds.value.isNotEmpty()) {
+            saveUnreadTargetIds(emptySet())
+            _unreadTargetIds.value = emptySet()
+        }
+    }
+
     private fun markTargetUnreadAndPlaySound(targetId: String, notificationTitle: String = "", notificationBody: String = "") {
+        if (activeChatTargetId == targetId) {
+            markTargetRead(targetId)
+            return
+        }
         val updated = _unreadTargetIds.value + targetId
         saveUnreadTargetIds(updated)
         _unreadTargetIds.value = updated
         _incomingAlertCounter.value = _incomingAlertCounter.value + 1L
-        if (notificationBody.isNotBlank()) {
+        val shown = if (notificationBody.isNotBlank()) {
             showIncomingMessageNotification(targetId, notificationTitle, notificationBody)
         } else {
+            false
+        }
+        if (!shown) {
             playNewMessageNotificationSound()
         }
     }
@@ -637,15 +729,18 @@ class MeshCoreBleManager(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    private fun showIncomingMessageNotification(targetId: String, senderTitle: String, messageText: String) {
+    private fun showIncomingMessageNotification(targetId: String, senderTitle: String, messageText: String): Boolean {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            return false
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = androidx.core.content.ContextCompat.checkSelfPermission(
                 context,
                 android.Manifest.permission.POST_NOTIFICATIONS
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-            if (!granted) return
+            if (!granted) return false
         }
-        try {
+        return try {
             ensureIncomingMessagesChannel()
             val channelId = "meshkids_incoming_messages"
             val openIntent = Intent(context, MainActivity::class.java).apply {
@@ -675,7 +770,9 @@ class MeshCoreBleManager(private val context: Context) {
                 .build()
 
             NotificationManagerCompat.from(context).notify(notifId, notification)
+            true
         } catch (_: Exception) {
+            false
         }
     }
 
@@ -748,7 +845,7 @@ class MeshCoreBleManager(private val context: Context) {
         _wifiPort.value = safePort
 
         if (_connectionMode.value == "WIFI" && connectNow) {
-            manualDisconnect = false
+            setManualDisconnectPersisted(false)
             connectWifi(cleanInput, safePort)
         }
     }
@@ -757,7 +854,9 @@ class MeshCoreBleManager(private val context: Context) {
         val normalizedMode = if (mode.equals("WIFI", ignoreCase = true) || mode.equals("WLAN", ignoreCase = true)) "WIFI" else "BLE"
         prefs.edit().putString("connection_mode", normalizedMode).apply()
         _connectionMode.value = normalizedMode
-        manualDisconnect = false
+        if (connectNow) {
+            setManualDisconnectPersisted(false)
+        }
 
         if (normalizedMode == "WIFI") {
             _isConnected.value = false
@@ -777,13 +876,35 @@ class MeshCoreBleManager(private val context: Context) {
     }
 
     fun disconnect() {
-        manualDisconnect = true
+        setManualDisconnectPersisted(true)
         isConnecting = false
         _isConnected.value = false
+        _deviceBatteryPercent.value = null
+        _deviceBatteryMilliVolts.value = null
+        batteryPollJob?.cancel()
+        batteryPollJob = null
+        resetCommandQueueState(clearQueue = true)
         disconnectBleQuietly()
         disconnectWifiQuietly(cancelReaderJob = true)
         _connectionState.value = "Getrennt"
         MeshCoreForegroundService.stopService(context)
+    }
+
+    private fun resetCommandQueueState(clearQueue: Boolean) {
+        synchronized(queueLock) {
+            writeTimeoutJob?.cancel()
+            writeTimeoutJob = null
+            responseTimeoutJob?.cancel()
+            responseTimeoutJob = null
+            isWriting = false
+            awaitingWriteCallback = false
+            awaitingDeviceResponse = false
+            activeCommand = null
+            lastWriteRetried = false
+            if (clearQueue) {
+                commandQueue.clear()
+            }
+        }
     }
 
     private fun disconnectBleQuietly() {
@@ -796,8 +917,7 @@ class MeshCoreBleManager(private val context: Context) {
         bluetoothGatt = null
         rxCharacteristic = null
         isConnecting = false
-        isWriting = false
-        awaitingCommandAck = false
+        resetCommandQueueState(clearQueue = true)
     }
 
     private fun closeWifiSocketAndStreams() {
@@ -812,9 +932,7 @@ class MeshCoreBleManager(private val context: Context) {
         wifiOut = null
         wifiSocket = null
         wifiConnecting = false
-        isWriting = false
-        awaitingCommandAck = false
-        commandQueue.clear()
+        resetCommandQueueState(clearQueue = true)
     }
 
     private fun disconnectWifiQuietly(cancelReaderJob: Boolean = false) {
@@ -858,7 +976,8 @@ class MeshCoreBleManager(private val context: Context) {
         }
         if (wifiConnecting) return
 
-        manualDisconnect = false
+        setManualDisconnectPersisted(false)
+        MeshCoreForegroundService.startService(context)
         disconnectWifiQuietly(cancelReaderJob = true)
         prepareForNodeSwitch("WIFI:${targetHost.lowercase()}:$safePort")
         wifiConnecting = true
@@ -1162,7 +1281,8 @@ class MeshCoreBleManager(private val context: Context) {
 
     fun connectToDevice(device: BluetoothDevice) {
         stopScan()
-        manualDisconnect = false
+        setManualDisconnectPersisted(false)
+        MeshCoreForegroundService.startService(context)
         isConnecting = true
         connectAttemptStartedAtMs = System.currentTimeMillis()
         _connectionState.value = "Verbinde..."
@@ -1175,7 +1295,7 @@ class MeshCoreBleManager(private val context: Context) {
             }
             bluetoothGatt = null
             rxCharacteristic = null
-            isWriting = false
+            resetCommandQueueState(clearQueue = true)
             bluetoothGatt = device.connectGatt(
                 context,
                 false,
@@ -1203,9 +1323,12 @@ class MeshCoreBleManager(private val context: Context) {
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                 isConnecting = false
                 _isConnected.value = false
+                _deviceBatteryPercent.value = null
+                _deviceBatteryMilliVolts.value = null
+                batteryPollJob?.cancel()
+                batteryPollJob = null
                 rxCharacteristic = null
-                isWriting = false
-                commandQueue.clear()
+                resetCommandQueueState(clearQueue = true)
                 try {
                     gatt.close()
                 } catch (_: Exception) {
@@ -1266,28 +1389,54 @@ class MeshCoreBleManager(private val context: Context) {
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
-            val finishedCmd = lastWrittenCommand
-            isWriting = false
-            awaitingCommandAck = false
-            ackTimeoutJob?.cancel()
-            if (status != BluetoothGatt.GATT_SUCCESS && finishedCmd != null && !lastWriteRetried) {
-                lastWriteRetried = true
-                commandQueue.addFirst(finishedCmd)
+            val finishedCmd: QueuedCommand?
+            val shouldRetry: Boolean
+            val waitResponse: Boolean
+            synchronized(queueLock) {
+                writeTimeoutJob?.cancel()
+                writeTimeoutJob = null
+                awaitingWriteCallback = false
+                finishedCmd = activeCommand
+                if (status != BluetoothGatt.GATT_SUCCESS && finishedCmd != null && !lastWriteRetried) {
+                    lastWriteRetried = true
+                    isWriting = false
+                    awaitingDeviceResponse = false
+                    activeCommand = null
+                    commandQueue.addFirst(finishedCmd)
+                    shouldRetry = true
+                    waitResponse = false
+                } else {
+                    lastWriteRetried = false
+                    shouldRetry = false
+                    waitResponse = (finishedCmd?.expectsDeviceResponse == true)
+                    if (waitResponse) {
+                        awaitingDeviceResponse = true
+                        startResponseTimeoutLocked()
+                    } else {
+                        isWriting = false
+                        awaitingDeviceResponse = false
+                        activeCommand = null
+                    }
+                }
+            }
+            if (shouldRetry) {
                 scope.launch {
                     delay(180L)
                     processNextCommand()
                 }
                 return
             }
-            lastWriteRetried = false
-            val postWriteDelay = if (finishedCmd != null && finishedCmd.isNotEmpty() && finishedCmd[0] == CMD_SET_FLOOD_SCOPE) {
-                SCOPE_TO_MSG_GAP_MS
-            } else {
-                90L
-            }
-            scope.launch {
-                delay(postWriteDelay)
-                processNextCommand()
+            if (!waitResponse) {
+                val raw = finishedCmd?.data
+                val postWriteDelay = if (raw != null && raw.isNotEmpty() && raw[0] == CMD_SET_FLOOD_SCOPE) {
+                    SCOPE_TO_MSG_GAP_MS
+                } else {
+                    60L
+                }
+                scope.launch {
+                    delay(postWriteDelay)
+                    processNextCommand()
+                }
             }
         }
 
@@ -1324,6 +1473,7 @@ class MeshCoreBleManager(private val context: Context) {
         _channels.value = emptyList()
         _manualGroupAliases.value = emptyMap()
         pendingGroupEchoes.clear()
+        clearAllUnreadTargetIds()
     }
 
     private fun prepareForNodeSwitch(newNodeKey: String) {
@@ -1336,24 +1486,41 @@ class MeshCoreBleManager(private val context: Context) {
         prefs.edit().putString("last_connected_node_key", newNodeKey).apply()
     }
 
+    fun requestDeviceBattery() {
+        enqueueCommand(byteArrayOf(CMD_GET_BATT_AND_STORAGE), expectsDeviceResponse = true)
+    }
+
+    private fun startBatteryPolling() {
+        batteryPollJob?.cancel()
+        batteryPollJob = scope.launch {
+            while (isActive && _isConnected.value) {
+                delay(BATTERY_POLL_INTERVAL_MS)
+                if (!isActive || !_isConnected.value) break
+                requestDeviceBattery()
+            }
+        }
+    }
+
     private fun initializeMeshCoreSession() {
         val appStart = ByteBuffer.allocate(8).apply {
             put(CMD_APP_START)
             put(0x08)
             put(ByteArray(6))
         }.array()
-        enqueueCommand(appStart)
+        enqueueCommand(appStart, expectsDeviceResponse = true)
 
         val epochSec = (System.currentTimeMillis() / 1000L).toInt()
         val timeCmd = ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN).apply {
             put(CMD_SET_DEVICE_TIME)
             putInt(epochSec)
         }.array()
-        enqueueCommand(timeCmd)
+        enqueueCommand(timeCmd, expectsDeviceResponse = true)
 
+        requestDeviceBattery()
         syncContacts()
         syncChannelsFromDevice()
         enqueueCommand(byteArrayOf(CMD_SYNC_NEXT_MESSAGE))
+        startBatteryPolling()
     }
 
     fun sendAdvertNow() {
@@ -1366,7 +1533,7 @@ class MeshCoreBleManager(private val context: Context) {
 
     fun syncChannelsFromDevice() {
         for (idx in 0 until MAX_CHANNELS) {
-            enqueueCommand(byteArrayOf(CMD_GET_CHANNEL, idx.toByte()))
+            enqueueCommand(byteArrayOf(CMD_GET_CHANNEL, idx.toByte()), expectsDeviceResponse = true)
         }
     }
 
@@ -1437,10 +1604,18 @@ class MeshCoreBleManager(private val context: Context) {
         currentContacts: List<MeshContact>,
         currentManualAliases: Map<String, String> = _manualGroupAliases.value
     ) {
+        val hasAnyChange = _messages.value.any { msg ->
+            if (!msg.isFromMe && !msg.senderName.isNullOrBlank()) {
+                val base = msg.rawSenderName?.takeIf { it.isNotBlank() } ?: msg.senderName
+                resolveContactName(base, currentContacts, currentManualAliases) != msg.senderName
+            } else false
+        }
+        if (!hasAnyChange) return
         updateMessages { list ->
             list.map { msg ->
                 if (!msg.isFromMe && !msg.senderName.isNullOrBlank()) {
-                    val mapped = resolveContactName(msg.senderName, currentContacts, currentManualAliases)
+                    val base = msg.rawSenderName?.takeIf { it.isNotBlank() } ?: msg.senderName
+                    val mapped = resolveContactName(base, currentContacts, currentManualAliases)
                     if (mapped != msg.senderName) msg.copy(senderName = mapped) else msg
                 } else msg
             }
@@ -1532,32 +1707,36 @@ class MeshCoreBleManager(private val context: Context) {
         requestDeviceNodeName()
     }
 
+    fun maxPayloadBytesForTarget(targetType: ChatTargetType): Int {
+        if (targetType == ChatTargetType.CONTACT) return MAX_TEXT_BYTES
+        val nodeName = _deviceNodeName.value.trim()
+        val overhead = if (nodeName.isNotEmpty()) (nodeName.utf8ByteLength() + 2) else 0
+        return (MAX_TEXT_BYTES - overhead).coerceAtLeast(32)
+    }
+
     fun sendMessage(target: ChatTarget, text: String) {
-        val cleanText = sanitizeText(text).trim().takeUtf8Bytes(MAX_TEXT_BYTES)
+        val allowedBytes = maxPayloadBytesForTarget(target.type)
+        val cleanText = sanitizeText(text).trim().takeUtf8Bytes(allowedBytes)
         if (cleanText.isEmpty()) return
 
         val msgId = UUID.randomUUID().toString()
-        val epochSec = (System.currentTimeMillis() / 1000L).toInt()
-        val ackTag = (epochSec and 0x7FFFFFFF)
+        val initialEpochSec = (System.currentTimeMillis() / 1000L).toInt()
 
         when (target.type) {
             ChatTargetType.CONTACT -> {
                 val contact = target.contact ?: return
                 val textBytes = cleanText.toByteArray(Charsets.UTF_8)
 
-                fun buildDirectPacket(tagEpochSec: Int): ByteArray {
+                fun buildDirectPacket(tagEpochSec: Int, attemptIndex: Int): ByteArray {
                     val buffer = ByteBuffer.allocate(1 + 1 + 1 + 4 + 6 + textBytes.size).order(ByteOrder.LITTLE_ENDIAN)
                     buffer.put(CMD_SEND_TXT_MSG)
                     buffer.put(0x00)
-                    buffer.put(0x00)
+                    buffer.put(attemptIndex.coerceIn(0, 255).toByte())
                     buffer.putInt(tagEpochSec)
                     buffer.put(contact.pubKeyPrefixBytes)
                     buffer.put(textBytes)
                     return buffer.array()
                 }
-
-                lastSentDirectMsgId = msgId
-                enqueueCommand(buildDirectPacket(epochSec))
 
                 updateMessages { list ->
                     list + ChatMessage(
@@ -1566,9 +1745,15 @@ class MeshCoreBleManager(private val context: Context) {
                         text = cleanText,
                         isFromMe = true,
                         deliveryStatus = DeliveryStatus.SENDING,
-                        expectedAckTag = null
+                        expectedAckTags = emptyList()
                     )
                 }
+
+                enqueueCommand(
+                    data = buildDirectPacket(initialEpochSec, 0),
+                    directMsgId = msgId,
+                    expectsDeviceResponse = true
+                )
 
                 activeSendJobs[msgId]?.cancel()
                 val job = scope.launch {
@@ -1579,9 +1764,11 @@ class MeshCoreBleManager(private val context: Context) {
                             if (currentMsg == null || currentMsg.deliveryStatus != DeliveryStatus.SENDING) {
                                 return@launch
                             }
-                            val retryEpochSec = (System.currentTimeMillis() / 1000L).toInt()
-                            lastSentDirectMsgId = msgId
-                            enqueueCommand(buildDirectPacket(retryEpochSec))
+                            enqueueCommand(
+                                data = buildDirectPacket(initialEpochSec, attempt - 1),
+                                directMsgId = msgId,
+                                expectsDeviceResponse = true
+                            )
                         }
 
                         delay(RETRY_INTERVAL_MS)
@@ -1625,7 +1812,7 @@ class MeshCoreBleManager(private val context: Context) {
                         text = cleanText,
                         isFromMe = true,
                         deliveryStatus = DeliveryStatus.GROUP_WAITING_REPEATER,
-                        expectedAckTag = null
+                        expectedAckTags = emptyList()
                     )
                 }
 
@@ -1647,14 +1834,14 @@ class MeshCoreBleManager(private val context: Context) {
                         val usedScopedFlood = channel.regionScope.isNotBlank()
                         val txEpochSec = (System.currentTimeMillis() / 1000L).toInt()
                         if (usedScopedFlood) {
-                            enqueueCommand(buildFloodScopePacket(channel.regionScope))
+                            enqueueCommand(buildFloodScopePacket(channel.regionScope), expectsDeviceResponse = true)
                         }
-                        enqueueCommand(buildChannelPacket(txEpochSec))
+                        enqueueCommand(buildChannelPacket(txEpochSec), expectsDeviceResponse = true)
                         if (usedScopedFlood) {
-                            enqueueCommand(buildFloodScopePacket(""))
+                            enqueueCommand(buildFloodScopePacket(""), expectsDeviceResponse = true)
                         }
 
-                        delay(6_000L)
+                        delay(GROUP_REPEATER_WAIT_MS)
                         updateMessages { list ->
                             list.map { m ->
                                 if (m.id == msgId && m.deliveryStatus == DeliveryStatus.GROUP_WAITING_REPEATER) {
@@ -1664,7 +1851,7 @@ class MeshCoreBleManager(private val context: Context) {
                         }
                     } finally {
                         if (channel.regionScope.isNotBlank()) {
-                            enqueueCommand(buildFloodScopePacket(""))
+                            enqueueCommand(buildFloodScopePacket(""), expectsDeviceResponse = true)
                         }
                         pendingGroupEchoes.remove(msgId)
                         activeSendJobs.remove(msgId)
@@ -1689,7 +1876,12 @@ class MeshCoreBleManager(private val context: Context) {
         updateMessages { list ->
             list.map { m ->
                 if (m.id == msgId && m.isFromMe && m.deliveryStatus == DeliveryStatus.SENDING) {
-                    m.copy(expectedAckTag = expectedAck)
+                    val updatedTags = if (m.expectedAckTags.contains(expectedAck)) {
+                        m.expectedAckTags
+                    } else {
+                        m.expectedAckTags + expectedAck
+                    }
+                    m.copy(expectedAckTags = updatedTags)
                 } else m
             }
         }
@@ -1698,20 +1890,18 @@ class MeshCoreBleManager(private val context: Context) {
     private fun markDirectMessageDelivered(ackTag: Int?) {
         if (ackTag == null) return
         val currentList = _messages.value
-        val targetIdx = currentList.indexOfFirst { msg ->
+        val targetMsg = currentList.firstOrNull { msg ->
             msg.isFromMe &&
                 msg.deliveryStatus == DeliveryStatus.SENDING &&
-                msg.expectedAckTag != null &&
-                msg.expectedAckTag == ackTag
-        }
+                msg.expectedAckTags.contains(ackTag)
+        } ?: return
 
-        if (targetIdx < 0) return
-        val confirmedMsgId = currentList[targetIdx].id
+        val confirmedMsgId = targetMsg.id
         activeSendJobs.remove(confirmedMsgId)?.cancel()
 
         updateMessages { list ->
-            list.mapIndexed { idx, msg ->
-                if (idx == targetIdx) msg.copy(deliveryStatus = DeliveryStatus.DELIVERED) else msg
+            list.map { msg ->
+                if (msg.id == confirmedMsgId) msg.copy(deliveryStatus = DeliveryStatus.DELIVERED) else msg
             }
         }
     }
@@ -1748,12 +1938,15 @@ class MeshCoreBleManager(private val context: Context) {
         val pathLenOffset = pktStart + 1 + if (hasTransportCodes) 4 else 0
         if (frame.size <= pathLenOffset) return null
 
-        val pathLen = frame[pathLenOffset].toInt() and 0xFF
-        if (pathLen > 64) return null
+        val pathLenByte = frame[pathLenOffset].toInt() and 0xFF
+        val hashSize = ((pathLenByte shr 6) and 0x03) + 1
+        val hopCount = pathLenByte and 0x3F
+        if (hopCount > 64) return null
+        val pathByteLen = hopCount * hashSize
 
-        // GRP_TXT payload begins directly after [path_len (1B)] + [path (pathLen B)]:
+        // GRP_TXT payload begins directly after [path_len (1B)] + [path (pathByteLen B)]:
         // payload[0] = channel_hash (1 byte = SHA256(channel_secret)[0])
-        val payloadOffset = pathLenOffset + 1 + pathLen
+        val payloadOffset = pathLenOffset + 1 + pathByteLen
         if (frame.size <= payloadOffset) return null
 
         return frame[payloadOffset].toInt() and 0xFF
@@ -1783,55 +1976,114 @@ class MeshCoreBleManager(private val context: Context) {
         }
     }
 
-    private fun enqueueCommand(data: ByteArray) {
-        commandQueue.add(data)
+    private fun enqueueCommand(
+        data: ByteArray,
+        directMsgId: String? = null,
+        expectsDeviceResponse: Boolean = false
+    ) {
+        synchronized(queueLock) {
+            commandQueue.add(QueuedCommand(data, directMsgId, expectsDeviceResponse))
+        }
         processNextCommand()
+    }
+
+    private fun startResponseTimeoutLocked() {
+        responseTimeoutJob?.cancel()
+        responseTimeoutJob = scope.launch {
+            delay(1200L)
+            val timedOut: Boolean
+            synchronized(queueLock) {
+                if (awaitingDeviceResponse && !awaitingWriteCallback) {
+                    awaitingDeviceResponse = false
+                    isWriting = false
+                    activeCommand = null
+                    timedOut = true
+                } else {
+                    timedOut = false
+                }
+            }
+            if (timedOut) {
+                processNextCommand()
+            }
+        }
     }
 
     private fun releaseCommandLockAndContinue() {
-        ackTimeoutJob?.cancel()
-        ackTimeoutJob = null
-        awaitingCommandAck = false
-        isWriting = false
-        processNextCommand()
+        val shouldContinue: Boolean
+        synchronized(queueLock) {
+            if (awaitingWriteCallback) {
+                return
+            }
+            if (!awaitingDeviceResponse) {
+                return
+            }
+            responseTimeoutJob?.cancel()
+            responseTimeoutJob = null
+            awaitingDeviceResponse = false
+            isWriting = false
+            activeCommand = null
+            shouldContinue = true
+        }
+        if (shouldContinue) {
+            processNextCommand()
+        }
     }
 
     private fun processNextCommand() {
-        if (isWriting) return
-        val next = commandQueue.poll() ?: return
+        val next: QueuedCommand
+        synchronized(queueLock) {
+            if (isWriting || awaitingWriteCallback || awaitingDeviceResponse) return
+            next = commandQueue.poll() ?: return
+            if (next.directMsgId != null) {
+                lastSentDirectMsgId = next.directMsgId
+            }
+            activeCommand = next
+            isWriting = true
+        }
 
         if (_connectionMode.value == "WIFI") {
             val out = wifiOut
             val sock = wifiSocket
             if (out == null || sock == null || sock.isClosed || !sock.isConnected) {
-                commandQueue.addFirst(next)
+                synchronized(queueLock) {
+                    isWriting = false
+                    activeCommand = null
+                    commandQueue.addFirst(next)
+                }
                 if (!wifiConnecting && normalizeHostInput(_wifiHostOrDyndns.value).isNotEmpty()) {
                     connectWifi(_wifiHostOrDyndns.value, _wifiPort.value)
                 }
                 return
             }
-            lastWrittenCommand = next
-            isWriting = true
-            awaitingCommandAck = false
             scope.launch {
                 try {
-                    val framed = ByteArray(3 + next.size)
+                    val framed = ByteArray(3 + next.data.size)
                     framed[0] = WIFI_FRAME_TO_DEVICE
-                    framed[1] = (next.size and 0xFF).toByte()
-                    framed[2] = ((next.size shr 8) and 0xFF).toByte()
-                    System.arraycopy(next, 0, framed, 3, next.size)
+                    framed[1] = (next.data.size and 0xFF).toByte()
+                    framed[2] = ((next.data.size shr 8) and 0xFF).toByte()
+                    System.arraycopy(next.data, 0, framed, 3, next.data.size)
                     out.write(framed)
                     out.flush()
-                    isWriting = false
-                    val postWriteDelay = if (next.isNotEmpty() && next[0] == CMD_SET_FLOOD_SCOPE) {
-                        SCOPE_TO_MSG_GAP_MS
+                    if (next.expectsDeviceResponse) {
+                        synchronized(queueLock) {
+                            awaitingDeviceResponse = true
+                            startResponseTimeoutLocked()
+                        }
                     } else {
-                        90L
+                        synchronized(queueLock) {
+                            isWriting = false
+                            activeCommand = null
+                        }
+                        val postWriteDelay = if (next.data.isNotEmpty() && next.data[0] == CMD_SET_FLOOD_SCOPE) {
+                            SCOPE_TO_MSG_GAP_MS
+                        } else {
+                            60L
+                        }
+                        delay(postWriteDelay)
+                        processNextCommand()
                     }
-                    delay(postWriteDelay)
-                    processNextCommand()
                 } catch (_: Exception) {
-                    isWriting = false
+                    resetCommandQueueState(clearQueue = false)
                     closeWifiSocketAndStreams()
                     _isConnected.value = false
                     _connectionState.value = "WLAN getrennt – verbinde neu..."
@@ -1840,45 +2092,78 @@ class MeshCoreBleManager(private val context: Context) {
             return
         }
 
-        val rx = rxCharacteristic ?: return
-        val gatt = bluetoothGatt ?: return
+        val rx = rxCharacteristic ?: run {
+            synchronized(queueLock) {
+                isWriting = false
+                activeCommand = null
+            }
+            return
+        }
+        val gatt = bluetoothGatt ?: run {
+            synchronized(queueLock) {
+                isWriting = false
+                activeCommand = null
+            }
+            return
+        }
 
-        lastWrittenCommand = next
-        isWriting = true
-        awaitingCommandAck = true
+        synchronized(queueLock) {
+            awaitingWriteCallback = true
+            awaitingDeviceResponse = false
+        }
         try {
             val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeCharacteristic(rx, next, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
+                gatt.writeCharacteristic(rx, next.data, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
                     BluetoothStatusCodes.SUCCESS
             } else {
                 @Suppress("DEPRECATION")
-                rx.value = next
+                rx.value = next.data
                 rx.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                 @Suppress("DEPRECATION")
                 gatt.writeCharacteristic(rx)
             }
             if (!started) {
-                isWriting = false
-                awaitingCommandAck = false
-                commandQueue.addFirst(next)
+                synchronized(queueLock) {
+                    awaitingWriteCallback = false
+                    awaitingDeviceResponse = false
+                    isWriting = false
+                    activeCommand = null
+                    commandQueue.addFirst(next)
+                }
                 scope.launch {
                     delay(200L)
                     processNextCommand()
                 }
                 return
             }
-            ackTimeoutJob?.cancel()
-            ackTimeoutJob = scope.launch {
-                delay(1200L)
-                if (awaitingCommandAck) {
-                    awaitingCommandAck = false
-                    isWriting = false
-                    processNextCommand()
+            synchronized(queueLock) {
+                writeTimeoutJob?.cancel()
+                writeTimeoutJob = scope.launch {
+                    delay(1200L)
+                    val writeTimedOut: Boolean
+                    synchronized(queueLock) {
+                        if (awaitingWriteCallback) {
+                            awaitingWriteCallback = false
+                            awaitingDeviceResponse = false
+                            isWriting = false
+                            activeCommand = null
+                            writeTimedOut = true
+                        } else {
+                            writeTimedOut = false
+                        }
+                    }
+                    if (writeTimedOut) {
+                        processNextCommand()
+                    }
                 }
             }
         } catch (_: Exception) {
-            isWriting = false
-            awaitingCommandAck = false
+            synchronized(queueLock) {
+                awaitingWriteCallback = false
+                awaitingDeviceResponse = false
+                isWriting = false
+                activeCommand = null
+            }
         }
     }
 
@@ -1938,17 +2223,32 @@ class MeshCoreBleManager(private val context: Context) {
         return trimmedSender
     }
 
+    private fun milliVoltsToPercent(mv: Int): Int {
+        if (mv <= 3300) return 0
+        if (mv >= 4200) return 100
+        return (((mv - 3300) * 100f) / 900f).toInt().coerceIn(0, 100)
+    }
+
     private fun handleIncomingFrame(frame: ByteArray) {
         if (frame.isEmpty()) return
         val opcode = frame[0]
-        if (opcode == 0x00.toByte() || opcode == 0x01.toByte() || opcode == 0x05.toByte() ||
-            opcode == 0x06.toByte() || opcode == 0x12.toByte()
+        if (opcode == RESP_OK || opcode == RESP_ERR || opcode == RESP_SELF_INFO ||
+            opcode == RESP_CODE_SENT || opcode == RESP_CHANNEL_INFO || opcode == RESP_BATT_AND_STORAGE
         ) {
             releaseCommandLockAndContinue()
         }
         when (opcode) {
-            0x06.toByte() -> {
+            RESP_CODE_SENT -> {
                 assignExpectedAckFromSentResponse(frame)
+            }
+            RESP_BATT_AND_STORAGE -> {
+                if (frame.size >= 3) {
+                    val mv = (frame[1].toInt() and 0xFF) or ((frame[2].toInt() and 0xFF) shl 8)
+                    if (mv in 2500..5500) {
+                        _deviceBatteryMilliVolts.value = mv
+                        _deviceBatteryPercent.value = milliVoltsToPercent(mv)
+                    }
+                }
             }
             PUSH_SEND_CONFIRMED -> {
                 val ackTag = if (frame.size >= 5) {
@@ -1963,8 +2263,9 @@ class MeshCoreBleManager(private val context: Context) {
                 handleRepeaterRxEcho(frame)
             }
             RESP_SELF_INFO -> {
-                if (frame.size > 53) {
-                    val nameBytes = frame.copyOfRange(53, frame.size)
+                val nameOffset = if (frame.size > 58) 58 else 53
+                if (frame.size > nameOffset) {
+                    val nameBytes = frame.copyOfRange(nameOffset, frame.size)
                     val decoded = decodeCleanUtf8(nameBytes).take(31)
                     if (decoded.isNotBlank()) {
                         val previousName = _deviceNodeName.value
@@ -2108,53 +2409,58 @@ class MeshCoreBleManager(private val context: Context) {
         return sb.toString().replace("\r", " ").replace("\n", " ").trim()
     }
 
-    private fun addIncomingContactMessageIfAllowed(prefixHex: String, text: String, msgTimestampMs: Long = System.currentTimeMillis()) {
+    private fun addIncomingContactMessageIfAllowed(prefixHex: String, text: String, @Suppress("UNUSED_PARAMETER") msgTimestampMs: Long = System.currentTimeMillis()) {
         val allowedSet = prefs.getStringSet("allowed_contacts", emptySet()) ?: emptySet()
         if (!allowedSet.contains(prefixHex)) return
 
         val senderDisplay = _contacts.value.firstOrNull { it.pubKeyPrefixHex == prefixHex }?.displayName
-        val safeTs = if (msgTimestampMs > 0L) msgTimestampMs else System.currentTimeMillis()
+        val receivedTs = System.currentTimeMillis()
         val resolvedTitle = senderDisplay?.takeIf { it.isNotBlank() } ?: "Kontakt $prefixHex"
         updateMessages { list ->
-            (list + ChatMessage(
+            list + ChatMessage(
                 targetId = prefixHex,
                 senderName = senderDisplay,
                 text = text,
                 isFromMe = false,
                 deliveryStatus = DeliveryStatus.DELIVERED,
-                timestamp = safeTs
-            )).sortedBy { it.timestamp }
+                timestamp = receivedTs
+            )
         }
         markTargetUnreadAndPlaySound(prefixHex, resolvedTitle, text)
     }
 
-    private fun addIncomingChannelMessageIfAllowed(channelIndex: Int, rawText: String, msgTimestampMs: Long = System.currentTimeMillis()) {
+    private fun addIncomingChannelMessageIfAllowed(channelIndex: Int, rawText: String, @Suppress("UNUSED_PARAMETER") msgTimestampMs: Long = System.currentTimeMillis()) {
         val allowedSet = prefs.getStringSet("allowed_channels", emptySet()) ?: emptySet()
         if (!allowedSet.contains(channelIndex.toString())) return
 
         val (rawSender, sender, body) = resolveGroupSenderAndBody(rawText)
         val targetId = "ch_$channelIndex"
-        val safeTs = if (msgTimestampMs > 0L) msgTimestampMs else System.currentTimeMillis()
+        val receivedTs = System.currentTimeMillis()
         val channelTitle = _channels.value.firstOrNull { it.index == channelIndex }?.displayName
             ?: "Kanal $channelIndex"
         val notifTitle = if (!sender.isNullOrBlank()) "$channelTitle · $sender" else channelTitle
         updateMessages { list ->
-            (list + ChatMessage(
+            list + ChatMessage(
                 targetId = targetId,
                 senderName = sender,
                 rawSenderName = rawSender ?: sender,
                 text = body,
                 isFromMe = false,
                 deliveryStatus = DeliveryStatus.DELIVERED,
-                timestamp = safeTs
-            )).sortedBy { it.timestamp }
+                timestamp = receivedTs
+            )
         }
         markTargetUnreadAndPlaySound(targetId, notifTitle, body)
     }
 
     fun toggleContactAllowed(prefixHex: String, allowed: Boolean) {
         val current = (prefs.getStringSet("allowed_contacts", emptySet()) ?: emptySet()).toMutableSet()
-        if (allowed) current.add(prefixHex) else current.remove(prefixHex)
+        if (allowed) {
+            current.add(prefixHex)
+        } else {
+            current.remove(prefixHex)
+            removeUnreadTargetId(prefixHex)
+        }
         prefs.edit().putStringSet("allowed_contacts", current).apply()
 
         val updatedAllowed = _contacts.value.map {
@@ -2167,7 +2473,12 @@ class MeshCoreBleManager(private val context: Context) {
     fun toggleChannelAllowed(channelIndex: Int, allowed: Boolean) {
         val current = (prefs.getStringSet("allowed_channels", emptySet()) ?: emptySet()).toMutableSet()
         val key = channelIndex.toString()
-        if (allowed) current.add(key) else current.remove(key)
+        if (allowed) {
+            current.add(key)
+        } else {
+            current.remove(key)
+            removeUnreadTargetId("ch_$channelIndex")
+        }
         prefs.edit().putStringSet("allowed_channels", current).apply()
 
         _channels.value = _channels.value.map {

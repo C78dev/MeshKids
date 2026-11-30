@@ -28,6 +28,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Battery3Bar
+import androidx.compose.material.icons.filled.BatteryAlert
+import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
@@ -56,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private lateinit var bleManager: MeshCoreBleManager
@@ -67,7 +71,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         bleManager = MeshCoreForegroundService.getOrCreateSharedManager(applicationContext)
         pinManager = ParentPinManager(this)
-        MeshCoreForegroundService.startService(applicationContext)
+        if (!bleManager.isManualDisconnect() && bleManager.hasSavedConnectionTarget()) {
+            MeshCoreForegroundService.startService(applicationContext)
+        }
         consumeOpenTargetIntent(intent)
 
         setContent {
@@ -131,8 +137,10 @@ fun MeshKidsApp(
     ) { _ ->
         val allOk = checkBlePermissionsGranted()
         permissionsGranted = allOk
-        MeshCoreForegroundService.startService(bleManager.appContext)
-        if (allOk) {
+        if (!bleManager.isManualDisconnect() && bleManager.hasSavedConnectionTarget()) {
+            MeshCoreForegroundService.startService(bleManager.appContext)
+        }
+        if (allOk && !bleManager.isManualDisconnect()) {
             bleManager.autoConnectIfSaved()
         }
     }
@@ -151,8 +159,10 @@ fun MeshKidsApp(
         }.toTypedArray()
 
         permissionsGranted = checkBlePermissionsGranted()
-        MeshCoreForegroundService.startService(bleManager.appContext)
-        if (permissionsGranted) {
+        if (!bleManager.isManualDisconnect() && bleManager.hasSavedConnectionTarget()) {
+            MeshCoreForegroundService.startService(bleManager.appContext)
+        }
+        if (permissionsGranted && !bleManager.isManualDisconnect()) {
             bleManager.autoConnectIfSaved()
         }
         if (perms.isNotEmpty()) {
@@ -179,6 +189,8 @@ fun MeshKidsApp(
     val unreadTargetIds by bleManager.unreadTargetIds.collectAsState()
     val alertCounter by bleManager.incomingAlertCounter.collectAsState()
     val messages by bleManager.messages.collectAsState()
+    val batteryPercent by bleManager.deviceBatteryPercent.collectAsState()
+    val deviceNodeName by bleManager.deviceNodeName.collectAsState()
 
     val allowedTargets = remember(allContacts, allChannels, messages, unreadTargetIds) {
         val channelTargets = allChannels.filter { it.isAllowedForKid }.map {
@@ -227,12 +239,19 @@ fun MeshKidsApp(
         allowedTargets.firstOrNull { it.id == selectedTargetId }
     }
 
-    LaunchedEffect(selectedTarget?.id) {
-        selectedTarget?.let { target ->
-            bleManager.markTargetRead(target.id)
-            val channelScope = target.channel?.regionScope?.trim().orEmpty()
-            if (target.type == ChatTargetType.CHANNEL && channelScope.isNotEmpty()) {
-                bleManager.applyChannelFloodScope(channelScope)
+    val allowedTargetIds = remember(allowedTargets) {
+        allowedTargets.map { it.id }.toSet()
+    }
+    val visibleUnreadTargetIds = remember(unreadTargetIds, allowedTargetIds) {
+        unreadTargetIds.intersect(allowedTargetIds)
+    }
+
+    DisposableEffect(selectedTarget?.id) {
+        val activeId = selectedTarget?.id
+        bleManager.setActiveChatTargetId(activeId)
+        onDispose {
+            if (activeId != null) {
+                bleManager.setActiveChatTargetId(null)
             }
         }
     }
@@ -297,8 +316,8 @@ fun MeshKidsApp(
                     }
                 },
                 actions = {
-                    val hasOtherUnread = remember(unreadTargetIds, selectedTarget?.id) {
-                        unreadTargetIds.any { it != selectedTarget?.id }
+                    val hasOtherUnread = remember(visibleUnreadTargetIds, selectedTarget?.id) {
+                        visibleUnreadTargetIds.any { it != selectedTarget?.id }
                     }
                     if (hasOtherUnread) {
                         var beaconAngle by remember { mutableFloatStateOf(0f) }
@@ -349,6 +368,39 @@ fun MeshKidsApp(
                             }
                         }
                     }
+                    if (isConnected && batteryPercent != null) {
+                        val pct = batteryPercent!!
+                        val isLowBattery = pct <= 30
+                        val batteryColor = if (isLowBattery) Color(0xFFFF5252) else Color(0xFF69F0AE)
+                        val batteryIcon = when {
+                            pct <= 30 -> Icons.Default.BatteryAlert
+                            pct <= 70 -> Icons.Default.Battery3Bar
+                            else -> Icons.Default.BatteryFull
+                        }
+                        Row(
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.Black.copy(alpha = 0.22f))
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = batteryIcon,
+                                contentDescription = "Akku $pct Prozent",
+                                tint = batteryColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "$pct%",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = batteryColor,
+                                maxLines = 1
+                            )
+                        }
+                    }
                     IconButton(onClick = { showPinDialog = true }) {
                         Icon(
                             imageVector = Icons.Default.Settings,
@@ -366,7 +418,7 @@ fun MeshKidsApp(
                 KidTargetListScreen(
                     targets = allowedTargets,
                     messages = messages,
-                    unreadTargetIds = unreadTargetIds,
+                    unreadTargetIds = visibleUnreadTargetIds,
                     alertCounter = alertCounter,
                     onSelectTarget = {
                         selectedTargetId = it.id
@@ -381,7 +433,6 @@ fun MeshKidsApp(
                 val orderedTargetMessages = remember(messages, selectedTarget.id) {
                     messages
                         .filter { it.targetId == selectedTarget.id }
-                        .sortedBy { it.timestamp }
                         .takeLast(20)
                 }
                 val firstUnreadMsgId = remember(orderedTargetMessages, chatOpenCutoffTs) {
@@ -391,12 +442,16 @@ fun MeshKidsApp(
                         orderedTargetMessages.firstOrNull { !it.isFromMe && it.timestamp > chatOpenCutoffTs }?.id
                     }
                 }
+                val maxPayloadBytes = remember(selectedTarget.type, deviceNodeName) {
+                    bleManager.maxPayloadBytesForTarget(selectedTarget.type)
+                }
                 KidChatScreen(
                     target = selectedTarget,
                     messages = orderedTargetMessages,
                     firstUnreadMessageId = firstUnreadMsgId,
                     quickReplies = quickReplies,
                     isConnected = isConnected,
+                    maxPayloadBytes = maxPayloadBytes,
                     onSendMessage = { text -> bleManager.sendMessage(selectedTarget, text) }
                 )
             }
@@ -556,6 +611,7 @@ fun KidChatScreen(
     firstUnreadMessageId: String? = null,
     quickReplies: List<String>,
     isConnected: Boolean,
+    maxPayloadBytes: Int = MeshCoreBleManager.MAX_TEXT_BYTES,
     onSendMessage: (String) -> Unit
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -604,6 +660,10 @@ fun KidChatScreen(
             .ifBlank { "Sender" }
         val meshCoreNodeName = targetMessage.rawSenderName?.trim().orEmpty()
             .ifBlank { displayAliasName }
+        val mentionPrefixText = "@[$meshCoreNodeName] "
+        val mentionPrefixBytes = mentionPrefixText.toByteArray(Charsets.UTF_8).size
+        val maxReplyBodyBytes = (maxPayloadBytes - mentionPrefixBytes).coerceAtLeast(0)
+        val currentReplyBytes = replyDraftText.toByteArray(Charsets.UTF_8).size
         AlertDialog(
             onDismissRequest = { replyTargetMsg = null },
             title = { Text("Antwort an $displayAliasName") },
@@ -618,16 +678,26 @@ fun KidChatScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = replyDraftText,
-                        onValueChange = { if (it.toByteArray(Charsets.UTF_8).size <= MeshCoreBleManager.MAX_TEXT_BYTES) replyDraftText = it },
+                        onValueChange = { candidate ->
+                            if (candidate.toByteArray(Charsets.UTF_8).size <= maxReplyBodyBytes) {
+                                replyDraftText = candidate
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("$displayAliasName: ...") },
+                        placeholder = { Text("Antwort an $displayAliasName...") },
+                        supportingText = {
+                            Text(
+                                text = "$currentReplyBytes / $maxReplyBodyBytes Bytes",
+                                fontSize = 11.sp
+                            )
+                        },
                         singleLine = true
                     )
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = isConnected && replyDraftText.isNotBlank(),
+                    enabled = isConnected && replyDraftText.trim().isNotEmpty(),
                     onClick = {
                         var body = replyDraftText.trim()
                         val bracketRawPrefix = "@[$meshCoreNodeName]"
@@ -652,11 +722,8 @@ fun KidChatScreen(
                             else -> body
                         }
                         if (body.isNotBlank()) {
-                            val prefixText = "@[$meshCoreNodeName] "
-                            val prefixBytes = prefixText.toByteArray(Charsets.UTF_8).size
-                            val maxBodyBytes = (MeshCoreBleManager.MAX_TEXT_BYTES - prefixBytes).coerceAtLeast(0)
-                            val safeBody = with(MeshCoreBleManager) { body.takeUtf8Bytes(maxBodyBytes) }
-                            val fullMsg = (prefixText + safeBody).let { with(MeshCoreBleManager) { it.takeUtf8Bytes(MAX_TEXT_BYTES) } }
+                            val safeBody = with(MeshCoreBleManager) { body.takeUtf8Bytes(maxReplyBodyBytes) }
+                            val fullMsg = (mentionPrefixText + safeBody).let { with(MeshCoreBleManager) { it.takeUtf8Bytes(maxPayloadBytes) } }
                             onSendMessage(fullMsg)
                             replyTargetMsg = null
                             replyDraftText = ""
@@ -806,11 +873,8 @@ fun KidChatScreen(
                                     },
                                     onLongPress = {
                                         if (canReplyInGroup) {
-                                            val displayAliasName = msg.senderName?.trim().orEmpty()
-                                                .ifBlank { msg.rawSenderName?.trim().orEmpty() }
-                                                .ifBlank { "Sender" }
                                             replyTargetMsg = msg
-                                            replyDraftText = "$displayAliasName: "
+                                            replyDraftText = ""
                                         }
                                     }
                                 )
@@ -855,7 +919,7 @@ fun KidChatScreen(
         ) {
             OutlinedTextField(
                 value = inputText,
-                onValueChange = { if (it.toByteArray(Charsets.UTF_8).size <= MeshCoreBleManager.MAX_TEXT_BYTES) inputText = it },
+                onValueChange = { if (it.toByteArray(Charsets.UTF_8).size <= maxPayloadBytes) inputText = it },
                 modifier = Modifier.weight(1f),
                 placeholder = { Text("Nachricht an ${target.title}...") },
                 shape = RoundedCornerShape(24.dp),
@@ -884,10 +948,12 @@ fun ParentPinDialog(
     onDismiss: () -> Unit,
     onUnlocked: () -> Unit
 ) {
+    val coroutineScope = rememberCoroutineScope()
     val isFirstSetup = remember { !pinManager.isPinConfigured() }
     var enteredPin by remember { mutableStateOf("") }
     var confirmSetupPin by remember { mutableStateOf("") }
     var setupStepConfirm by remember { mutableStateOf(false) }
+    var isProcessingPin by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var lockoutSeconds by remember { mutableLongStateOf(pinManager.remainingLockoutSeconds()) }
 
@@ -906,6 +972,7 @@ fun ParentPinDialog(
     }
 
     fun submitPin() {
+        if (isProcessingPin) return
         val rem = pinManager.remainingLockoutSeconds()
         if (rem > 0L) {
             lockoutSeconds = rem
@@ -928,31 +995,44 @@ fun ParentPinDialog(
                     confirmSetupPin = ""
                     setupStepConfirm = false
                     errorMessage = "Die beiden PINs stimmen nicht überein. Bitte neu starten."
-                } else if (pinManager.setPin(enteredPin)) {
-                    onUnlocked()
                 } else {
-                    errorMessage = "PIN konnte nicht gespeichert werden."
+                    val pinToSave = enteredPin
+                    isProcessingPin = true
+                    coroutineScope.launch {
+                        val saved = pinManager.setPinAsync(pinToSave)
+                        isProcessingPin = false
+                        if (saved) {
+                            onUnlocked()
+                        } else {
+                            errorMessage = "PIN konnte nicht gespeichert werden."
+                        }
+                    }
                 }
             }
             return
         }
 
-        val res = pinManager.verifyPinDetailed(enteredPin)
-        if (res.success) {
-            onUnlocked()
-        } else {
-            enteredPin = ""
-            lockoutSeconds = res.remainingLockoutSeconds
-            errorMessage = if (res.remainingLockoutSeconds > 0L) {
-                "Zu viele Fehlversuche. Bitte in ${res.remainingLockoutSeconds} Sek. erneut versuchen."
+        val pinToVerify = enteredPin
+        isProcessingPin = true
+        coroutineScope.launch {
+            val res = pinManager.verifyPinDetailedAsync(pinToVerify)
+            isProcessingPin = false
+            if (res.success) {
+                onUnlocked()
             } else {
-                "Falsche PIN! (Versuch ${res.failedAttempts})"
+                enteredPin = ""
+                lockoutSeconds = res.remainingLockoutSeconds
+                errorMessage = if (res.remainingLockoutSeconds > 0L) {
+                    "Zu viele Fehlversuche. Bitte in ${res.remainingLockoutSeconds} Sek. erneut versuchen."
+                } else {
+                    "Falsche PIN! (Versuch ${res.failedAttempts})"
+                }
             }
         }
     }
 
     fun appendDigit(d: String) {
-        if (lockoutSeconds > 0L) return
+        if (lockoutSeconds > 0L || isProcessingPin) return
         if (enteredPin.length < ParentPinManager.MAX_PIN_LENGTH) {
             enteredPin += d
             if (lockoutSeconds <= 0L) {
@@ -989,6 +1069,15 @@ fun ParentPinDialog(
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center
                 )
+                if (isFirstSetup) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Hinweis: Den Elternbereich richtet beim ersten Öffnen ein, wer ihn zuerst öffnet – bitte direkt nach der Installation festlegen.",
+                        fontSize = 12.sp,
+                        color = Color(0xFFE65100),
+                        textAlign = TextAlign.Center
+                    )
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
                     modifier = Modifier
@@ -2058,7 +2147,10 @@ fun ParentSettingsScreen(
                     singleLine = true
                 )
                 Spacer(modifier = Modifier.height(8.dp))
+                val settingsCoroutineScope = rememberCoroutineScope()
+                var isSavingNewPin by remember { mutableStateOf(false) }
                 Button(
+                    enabled = !isSavingNewPin,
                     onClick = {
                         when {
                             !ParentPinManager.isValidPin(newPin) -> {
@@ -2067,14 +2159,21 @@ fun ParentSettingsScreen(
                             newPin != confirmNewPin -> {
                                 pinErrorPopupMessage = "Die beiden eingegebenen PINs stimmen nicht überein. Bitte beide Felder identisch ausfüllen."
                             }
-                            pinManager.setPin(newPin) -> {
-                                newPin = ""
-                                confirmNewPin = ""
-                                pinErrorPopupMessage = null
-                                infoBanner = "Admin-PIN wurde geändert."
-                            }
                             else -> {
-                                pinErrorPopupMessage = "Die Admin-PIN konnte nicht gespeichert werden."
+                                val pinCandidate = newPin
+                                isSavingNewPin = true
+                                settingsCoroutineScope.launch {
+                                    val saved = pinManager.setPinAsync(pinCandidate)
+                                    isSavingNewPin = false
+                                    if (saved) {
+                                        newPin = ""
+                                        confirmNewPin = ""
+                                        pinErrorPopupMessage = null
+                                        infoBanner = "Admin-PIN wurde geändert."
+                                    } else {
+                                        pinErrorPopupMessage = "Die Admin-PIN konnte nicht gespeichert werden."
+                                    }
+                                }
                             }
                         }
                     },

@@ -1,6 +1,9 @@
 package de.meshkidschat.app
 
 import android.content.Context
+import android.os.SystemClock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.SecretKeyFactory
@@ -21,7 +24,8 @@ class ParentPinManager(context: Context) {
         private const val KEY_PIN_ITERATIONS = "parent_pin_pbkdf2_iter"
         private const val KEY_LEGACY_PIN = "parent_pin"
         private const val KEY_FAILED_ATTEMPTS = "parent_pin_failed_attempts"
-        private const val KEY_LOCKOUT_UNTIL_MS = "parent_pin_lockout_until_ms"
+        private const val KEY_LOCKOUT_UNTIL_ELAPSED_MS = "parent_pin_lockout_until_elapsed_ms"
+        private const val KEY_LEGACY_LOCKOUT_UNTIL_MS = "parent_pin_lockout_until_ms"
 
         private const val DEFAULT_ITERATIONS = 100_000
         private const val SALT_BYTES = 16
@@ -74,8 +78,24 @@ class ParentPinManager(context: Context) {
     }
 
     init {
+        val editor = prefs.edit()
+        var changed = false
         if (prefs.contains(KEY_LEGACY_PIN)) {
-            prefs.edit().remove(KEY_LEGACY_PIN).apply()
+            editor.remove(KEY_LEGACY_PIN)
+            changed = true
+        }
+        if (prefs.contains(KEY_LEGACY_LOCKOUT_UNTIL_MS)) {
+            val legacyWallUntil = prefs.getLong(KEY_LEGACY_LOCKOUT_UNTIL_MS, 0L)
+            val wallRem = legacyWallUntil - System.currentTimeMillis()
+            if (wallRem > 0L) {
+                val cappedRem = minOf(wallRem, 1_800_000L)
+                editor.putLong(KEY_LOCKOUT_UNTIL_ELAPSED_MS, SystemClock.elapsedRealtime() + cappedRem)
+            }
+            editor.remove(KEY_LEGACY_LOCKOUT_UNTIL_MS)
+            changed = true
+        }
+        if (changed) {
+            editor.apply()
         }
     }
 
@@ -85,20 +105,31 @@ class ParentPinManager(context: Context) {
         return !hash.isNullOrBlank() && !salt.isNullOrBlank()
     }
 
-    fun remainingLockoutSeconds(nowMs: Long = System.currentTimeMillis()): Long {
-        val lockoutUntil = prefs.getLong(KEY_LOCKOUT_UNTIL_MS, 0L)
-        val diffMs = lockoutUntil - nowMs
+    fun remainingLockoutSeconds(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long {
+        val lockoutUntil = prefs.getLong(KEY_LOCKOUT_UNTIL_ELAPSED_MS, 0L)
+        if (lockoutUntil <= 0L) return 0L
+        val maxReasonableUntil = nowElapsedMs + 1_800_000L
+        val effectiveUntil = if (lockoutUntil > maxReasonableUntil) {
+            prefs.edit().putLong(KEY_LOCKOUT_UNTIL_ELAPSED_MS, maxReasonableUntil).apply()
+            maxReasonableUntil
+        } else {
+            lockoutUntil
+        }
+        val diffMs = effectiveUntil - nowElapsedMs
         return if (diffMs > 0L) ((diffMs + 999L) / 1000L) else 0L
     }
 
+    suspend fun verifyPinDetailedAsync(entered: String): PinVerifyResult = withContext(Dispatchers.Default) {
+        verifyPinDetailed(entered)
+    }
+
     fun verifyPinDetailed(entered: String): PinVerifyResult {
-        val nowMs = System.currentTimeMillis()
-        val lockoutUntil = prefs.getLong(KEY_LOCKOUT_UNTIL_MS, 0L)
-        if (lockoutUntil > nowMs) {
-            val remSec = ((lockoutUntil - nowMs) + 999L) / 1000L
+        val nowElapsedMs = SystemClock.elapsedRealtime()
+        val remLockSec = remainingLockoutSeconds(nowElapsedMs)
+        if (remLockSec > 0L) {
             return PinVerifyResult(
                 success = false,
-                remainingLockoutSeconds = remSec,
+                remainingLockoutSeconds = remLockSec,
                 failedAttempts = prefs.getInt(KEY_FAILED_ATTEMPTS, 0)
             )
         }
@@ -126,7 +157,7 @@ class ParentPinManager(context: Context) {
         return if (isMatch) {
             prefs.edit()
                 .putInt(KEY_FAILED_ATTEMPTS, 0)
-                .putLong(KEY_LOCKOUT_UNTIL_MS, 0L)
+                .putLong(KEY_LOCKOUT_UNTIL_ELAPSED_MS, 0L)
                 .apply()
             PinVerifyResult(success = true, remainingLockoutSeconds = 0L, failedAttempts = 0)
         } else {
@@ -136,9 +167,9 @@ class ParentPinManager(context: Context) {
             if (nextAttempts >= LOCKOUT_THRESHOLD) {
                 val extraStep = nextAttempts - LOCKOUT_THRESHOLD + 1
                 val delayMs = computeLockoutDurationMs(extraStep)
-                val newLockoutUntil = nowMs + delayMs
-                editor.putLong(KEY_LOCKOUT_UNTIL_MS, newLockoutUntil)
-                remSec = ((newLockoutUntil - nowMs) + 999L) / 1000L
+                val newLockoutUntil = nowElapsedMs + delayMs
+                editor.putLong(KEY_LOCKOUT_UNTIL_ELAPSED_MS, newLockoutUntil)
+                remSec = ((newLockoutUntil - nowElapsedMs) + 999L) / 1000L
             }
             editor.apply()
             PinVerifyResult(
@@ -150,6 +181,10 @@ class ParentPinManager(context: Context) {
     }
 
     fun verifyPin(entered: String): Boolean = verifyPinDetailed(entered).success
+
+    suspend fun setPinAsync(newPin: String): Boolean = withContext(Dispatchers.Default) {
+        setPin(newPin)
+    }
 
     fun setPin(newPin: String): Boolean {
         if (!isValidPin(newPin)) return false
@@ -163,8 +198,9 @@ class ParentPinManager(context: Context) {
             .putString(KEY_PIN_HASH, hashHex)
             .putInt(KEY_PIN_ITERATIONS, DEFAULT_ITERATIONS)
             .putInt(KEY_FAILED_ATTEMPTS, 0)
-            .putLong(KEY_LOCKOUT_UNTIL_MS, 0L)
+            .putLong(KEY_LOCKOUT_UNTIL_ELAPSED_MS, 0L)
             .remove(KEY_LEGACY_PIN)
+            .remove(KEY_LEGACY_LOCKOUT_UNTIL_MS)
             .apply()
         return true
     }
