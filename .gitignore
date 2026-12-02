@@ -1,0 +1,15 @@
+# Signierschlüssel und Zugangsdaten niemals einchecken
+*.jks
+*.keystore
+*.p12
+*.pfx
+keystore.properties
+
+# Build / IDE
+/build
+/app/build
+/.gradle
+/.idea
+local.properties
+*.iml
+.DS_Store
