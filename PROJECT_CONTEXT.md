@@ -1,8 +1,8 @@
-# MeshKidsChat – Projektstand & Kontext (v2.10 / versionCode 38)
+# MeshKidsChat – Projektstand & Kontext (v3.0 / versionCode 41)
 
 ## Aktueller Stand
 - **App-Name:** MeshKidsChat
-- **Version:** `2.10` (`versionCode = 38`, `compileSdk = 35`, `minSdk = 26`, `targetSdk = 35`, Kotlin + Jetpack Compose)
+- **Version:** `3.0` (`versionCode = 41`, `compileSdk = 35`, `minSdk = 26`, `targetSdk = 35`, Kotlin + Jetpack Compose)
 - **Transport:** Umschaltbar zwischen **BLE** (Nordic UART Service `6E400001-...`, sicherer `as? BluetoothManager` / `bluetoothManager?.adapter`, Android-13+-`onCharacteristicChanged(..., value: ByteArray)`) und **WLAN (TCP)** mit editierbarem Host-/DynDNS-Feld sowie editierbarem Port (vorbelegt mit `5000`).
 - **Akku & Protokoll:**
   - Getrennte Konstanten-Objekte `MeshCoreCmd` und `MeshCoreResp`, mit `MeshCoreResp.BATT_AND_STORAGE = 0x0C` (Little Endian mV) und `MeshCoreCmd.GET_BATT_AND_STORAGE = 0x14`.
@@ -18,3 +18,7 @@
   - Senden an einen Roomserver nur im Status `LOGGED_IN`; sonst wird die Nachricht nicht gesendet und mit `DeliveryStatus.ROOM_NOT_LOGGED_IN` markiert („Nicht gesendet – nicht am Roomserver angemeldet“) und ein Login angestoßen.
   - Empfang: Roomserver-Beiträge (`txt_type 2`) enthalten 4 Byte Autor-Präfix vor dem Text; der Autor wird als Absendername aufgelöst.
   - `Zugestellt` bedeutet weiterhin „ACK vom Zielknoten empfangen“. Die Opcodes `0x1A`, `0x85`, `0x86` stammen aus dem MeshCore-Companion-Protokoll und sind am Gerät noch zu bestätigen (unbekannte Opcodes werden mit `Log.d` protokolliert).
+- **Signierung / Updates:** Release-Builds werden mit einem privaten Schlüssel signiert, der **nicht** im Repository liegt. In GitHub Actions kommt er aus den Secrets `MESHKIDS_KEYSTORE_BASE64`, `MESHKIDS_KEYSTORE_PASSWORD`, `MESHKIDS_KEY_ALIAS`, `MESHKIDS_KEY_PASSWORD`; lokal aus `keystore.properties` (in `.gitignore`). Einrichtung und Regeln: `SIGNING.md`. Der Workflow baut bei Push/Dispatch eine signierte Release-APK und prüft Signatur und Fingerabdruck; Pull Requests werden nur kompiliert (keine Secrets). Voraussetzungen für Updates: gleiche `applicationId`, gleicher Schlüssel, höherer `versionCode`.
+- **Sicherheitshinweise:** Backups sind ausgeschlossen (`allowBackup=false`, `data_extraction_rules`). Admin-PIN per PBKDF2 mit Sperrzeit. Roomserver-Passwörter AES-256-GCM (Android Keystore). Der WLAN-Modus nutzt unverschlüsseltes TCP (Protokoll des Funkgeräts): nur im vertrauenswürdigen Heimnetz oder über VPN verwenden, nicht über offenes DynDNS/Internet.
+- **Veröffentlichung:** Beim Veröffentlichen eines GitHub-Releases (Tag `v<versionName>`) baut der Workflow die signierte APK, prüft, dass der Tag zur `versionName` passt, und hängt `MeshKidsChat-<tag>.apk` + `.sha256` an das Release an; APK- und Zertifikats-SHA-256 werden in die Release-Beschreibung geschrieben. `APP_VERSION` stammt aus `BuildConfig.VERSION_NAME` (nur noch `versionName` in `app/build.gradle.kts` pflegen).
+- **Roomserver-Versuche:** Nachrichten an Roomserver (Knotentyp 3) werden bis zu 6-mal gesendet (`MAX_SEND_ATTEMPTS_ROOM`, Abstand 120 s, gleicher Zeitstempel, Versuchszähler im Paket auf 0..3 begrenzt, da das Protokoll nur 2 Bit dafür hat); normale Kontakte weiter 3-mal. Endgültig „keine Bestätigung“ nach `Versuche × 120 s` (Roomserver: 12 Minuten).

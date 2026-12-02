@@ -1,7 +1,30 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// ---- Release-Signierung -------------------------------------------------------------------
+// Der private Schlüssel gehört NIE ins Repository. Die Werte kommen entweder aus Umgebungs-
+// variablen (GitHub Actions, aus GitHub Secrets) oder lokal aus der Datei keystore.properties
+// (steht in .gitignore). Siehe SIGNING.md.
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
+fun signingValue(envName: String, propName: String): String? =
+    System.getenv(envName)?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty(propName)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = signingValue("MESHKIDS_KEYSTORE_FILE", "storeFile")
+val releaseStorePassword = signingValue("MESHKIDS_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingValue("MESHKIDS_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingValue("MESHKIDS_KEY_PASSWORD", "keyPassword")
+val hasReleaseSigning = listOf(
+    releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword
+).all { it != null }
 
 android {
     namespace = "de.meshkidschat.app"
@@ -11,8 +34,19 @@ android {
         applicationId = "de.meshkidschat.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 38
-        versionName = "2.10"
+        versionCode = 41
+        versionName = "3.0"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -22,6 +56,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -36,6 +73,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     composeOptions {

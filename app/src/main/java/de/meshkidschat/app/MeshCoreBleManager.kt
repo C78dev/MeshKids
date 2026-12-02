@@ -111,11 +111,15 @@ class MeshCoreBleManager(private val context: Context) {
     companion object {
         const val RETRY_INTERVAL_MS: Long = 120_000L
         const val MAX_SEND_ATTEMPTS: Int = 3
+        /** Sendeversuche für Nachrichten an einen Roomserver. */
+        const val MAX_SEND_ATTEMPTS_ROOM: Int = 6
+        /** Das Protokoll hat nur 2 Bit für den Versuchszähler (0..3). */
+        const val MAX_ATTEMPT_FLAG_VALUE: Int = 3
         const val GROUP_REPEATER_WAIT_MS: Long = 30_000L
         const val CHANNEL_SEND_MIN_SPACING_MS: Long = 2_500L
         const val SCOPE_TO_MSG_GAP_MS: Long = 220L
         const val RECONNECT_INTERVAL_MS: Long = 4_000L
-        const val APP_VERSION: String = "2.10"
+        const val APP_VERSION: String = BuildConfig.VERSION_NAME
         const val MAX_CHANNELS: Int = 32
         const val MAX_MESSAGES_PER_TARGET: Int = 20
         const val MAX_TEXT_BYTES: Int = 160
@@ -1715,7 +1719,7 @@ class MeshCoreBleManager(private val context: Context) {
         cmd[0] = MeshCoreCmd.SEND_LOGIN
         System.arraycopy(keyBytes, 0, cmd, 1, 32)
         System.arraycopy(pwBytes, 0, cmd, 33, pwBytes.size)
-        Log.i(TAG, "Roomserver-Login an $prefixHex gesendet (Passwortlänge ${pwBytes.size} Bytes)")
+        Log.i(TAG, "Roomserver-Login an $prefixHex gesendet")
         setRoomLogin(prefixHex, RoomLoginStatus.LOGGING_IN)
         enqueueCommand(cmd, expectsDeviceResponse = true)
 
@@ -2017,16 +2021,17 @@ class MeshCoreBleManager(private val context: Context) {
                 )
 
                 activeSendJobs[msgId]?.cancel()
+                val maxAttempts = if (contact.nodeType == 3) MAX_SEND_ATTEMPTS_ROOM else MAX_SEND_ATTEMPTS
                 val job = scope.launch {
                     try {
-                        for (attempt in 2..MAX_SEND_ATTEMPTS) {
+                        for (attempt in 2..maxAttempts) {
                             delay(RETRY_INTERVAL_MS)
                             val currentMsg = _messages.value.firstOrNull { it.id == msgId }
                             if (currentMsg == null || currentMsg.deliveryStatus != DeliveryStatus.SENDING) {
                                 return@launch
                             }
                             enqueueCommand(
-                                data = buildDirectPacket(initialEpochSec, attempt - 1),
+                                data = buildDirectPacket(initialEpochSec, minOf(attempt - 1, MAX_ATTEMPT_FLAG_VALUE)),
                                 directMsgId = msgId,
                                 expectsDeviceResponse = true
                             )
