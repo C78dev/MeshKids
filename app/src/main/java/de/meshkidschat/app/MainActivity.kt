@@ -839,6 +839,7 @@ fun KidChatScreen(
                     msg.deliveryStatus == DeliveryStatus.GROUP_WAITING_REPEATER -> "Sende / warte auf Repeater..."
                     isGroupMsg -> "Gesendet (Gruppe)"
                     msg.deliveryStatus == DeliveryStatus.DELIVERED -> "Zugestellt"
+                    msg.deliveryStatus == DeliveryStatus.ROOM_NOT_LOGGED_IN -> "Nicht gesendet – nicht am Roomserver angemeldet"
                     msg.deliveryStatus == DeliveryStatus.FAILED -> "Keine Zustellbestätigung"
                     else -> "Warte auf Zustellbestätigung..."
                 }
@@ -1233,6 +1234,92 @@ fun ParentSettingsScreen(
     var scopePopupChannel by remember { mutableStateOf<MeshChannel?>(null) }
 
     var infoBanner by remember { mutableStateOf<String?>(null) }
+
+    val roomLogin by bleManager.roomLogin.collectAsState()
+    var roomPwContact by remember { mutableStateOf<MeshContact?>(null) }
+    var roomPwInput by remember { mutableStateOf("") }
+    var roomPwVisible by remember { mutableStateOf(false) }
+
+    // Dialog öffnen: gespeichertes Passwort vorbelegen, sonst das übliche Gastpasswort "hello"
+    val openRoomPasswordDialog: (MeshContact) -> Unit = { c ->
+        val stored = bleManager.getRoomPasswordForAdmin(c.pubKeyPrefixHex)
+        roomPwInput = stored ?: MeshCoreBleManager.DEFAULT_ROOM_GUEST_PASSWORD
+        roomPwVisible = (stored == null)
+        roomPwContact = c
+    }
+
+    if (roomPwContact != null) {
+        val roomContact = roomPwContact!!
+        AlertDialog(
+            onDismissRequest = {
+                roomPwContact = null
+                roomPwInput = ""
+                roomPwVisible = false
+            },
+            title = { Text("Roomserver freischalten") },
+            text = {
+                Column {
+                    Text(
+                        "Passwort für „${roomContact.displayName}“. " +
+                            "Vorbelegt ist das übliche Gastpasswort „${MeshCoreBleManager.DEFAULT_ROOM_GUEST_PASSWORD}“. " +
+                            "Bei Bedarf ändern; leer = ohne Passwort.",
+                        fontSize = 13.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = roomPwInput,
+                        onValueChange = { roomPwInput = it.take(15) },
+                        label = { Text("Passwort (max. 15 Zeichen)") },
+                        singleLine = true,
+                        visualTransformation = if (roomPwVisible) {
+                            androidx.compose.ui.text.input.VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                    TextButton(onClick = { roomPwVisible = !roomPwVisible }) {
+                        Text(if (roomPwVisible) "Verbergen" else "Anzeigen")
+                    }
+                    if (bleManager.hasRoomPassword(roomContact.pubKeyPrefixHex)) {
+                        TextButton(onClick = {
+                            bleManager.removeRoomPassword(roomContact.pubKeyPrefixHex)
+                            infoBanner = "Roomserver-Passwort gelöscht. Ohne Passwort ist keine Anmeldung möglich."
+                            roomPwContact = null
+                            roomPwInput = ""
+                            roomPwVisible = false
+                        }) {
+                            Text("Gespeichertes Passwort löschen", color = Color(0xFFC62828))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val ok = bleManager.enableRoomContact(roomContact.pubKeyPrefixHex, roomPwInput)
+                    infoBanner = if (ok) {
+                        "Roomserver freigegeben, Anmeldung läuft …"
+                    } else {
+                        "Passwort konnte nicht sicher gespeichert werden."
+                    }
+                    roomPwContact = null
+                    roomPwInput = ""
+                    roomPwVisible = false
+                }) {
+                    Text("Freischalten & anmelden")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    roomPwContact = null
+                    roomPwInput = ""
+                    roomPwVisible = false
+                }) {
+                    Text("Abbrechen")
+                }
+            }
+        )
+    }
 
     if (pinErrorPopupMessage != null) {
         AlertDialog(
@@ -1685,10 +1772,33 @@ fun ParentSettingsScreen(
                                         }
                                         Switch(
                                             checked = contact.isAllowedForKid,
-                                            onCheckedChange = {
-                                                bleManager.toggleContactAllowed(contact.pubKeyPrefixHex, it)
+                                            onCheckedChange = { checked ->
+                                                if (checked && contact.nodeType == 3) {
+                                                    openRoomPasswordDialog(contact)
+                                                } else {
+                                                    bleManager.toggleContactAllowed(contact.pubKeyPrefixHex, checked)
+                                                }
                                             }
                                         )
+                                    }
+                                    if (contact.nodeType == 3 && contact.isAllowedForKid) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = roomLoginLabel(roomLogin[contact.pubKeyPrefixHex], bleManager.hasRoomPassword(contact.pubKeyPrefixHex)),
+                                                fontSize = 12.sp,
+                                                color = roomLoginColor(roomLogin[contact.pubKeyPrefixHex]),
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(onClick = {
+                                                openRoomPasswordDialog(contact)
+                                            }) {
+                                                Text("Passwort / Anmelden", fontSize = 12.sp)
+                                            }
+                                        }
                                     }
                                     var aliasFocused by remember(contact.pubKeyPrefixHex) { mutableStateOf(false) }
                                     OutlinedTextField(
@@ -2286,4 +2396,26 @@ fun ParentSettingsScreen(
             }
         }
     }
+}
+
+private fun roomLoginLabel(info: RoomLoginInfo?, hasPassword: Boolean): String {
+    if (info == null) {
+        return if (hasPassword) "Roomserver: nicht angemeldet" else "Roomserver: kein Passwort gespeichert"
+    }
+    return when (info.status) {
+        RoomLoginStatus.LOGGING_IN -> "Roomserver: Anmeldung läuft …"
+        RoomLoginStatus.LOGGED_IN -> "Roomserver: angemeldet"
+        RoomLoginStatus.FAILED -> if (info.detail.isNotBlank()) {
+            "Roomserver: Anmeldung fehlgeschlagen – ${info.detail}"
+        } else {
+            "Roomserver: Anmeldung fehlgeschlagen"
+        }
+    }
+}
+
+private fun roomLoginColor(info: RoomLoginInfo?): Color = when (info?.status) {
+    RoomLoginStatus.LOGGED_IN -> Color(0xFF2E7D32)
+    RoomLoginStatus.FAILED -> Color(0xFFC62828)
+    RoomLoginStatus.LOGGING_IN -> Color(0xFFEF6C00)
+    null -> Color.Gray
 }

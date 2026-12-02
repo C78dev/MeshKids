@@ -31,6 +31,7 @@ class MeshCoreForegroundService : Service() {
         const val NOTIFICATION_ID_FOREGROUND = 1001
         const val ACTION_START = "de.meshkidschat.app.action.START_FOREGROUND_SERVICE"
         const val ACTION_STOP = "de.meshkidschat.app.action.STOP_FOREGROUND_SERVICE"
+        const val EXTRA_FROM_BOOT = "de.meshkidschat.app.extra.FROM_BOOT"
 
         @Volatile
         private var sharedManagerInstance: MeshCoreBleManager? = null
@@ -47,10 +48,11 @@ class MeshCoreForegroundService : Service() {
             }
         }
 
-        fun startService(context: Context) {
+        fun startService(context: Context, fromBoot: Boolean = false) {
             val appCtx = context.applicationContext
             val intent = Intent(appCtx, MeshCoreForegroundService::class.java).apply {
                 action = ACTION_START
+                if (fromBoot) putExtra(EXTRA_FROM_BOOT, true)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 appCtx.startForegroundService(intent)
@@ -101,6 +103,10 @@ class MeshCoreForegroundService : Service() {
         val isConn = bleManager.isConnected.value
         val stateText = if (isConn) "Funkgerät bereit" else bleManager.connectionState.value
         promoteToForeground(buildConnectionNotification(stateText, isConn))
+        if (intent?.getBooleanExtra(EXTRA_FROM_BOOT, false) == true && !isConn) {
+            Log.i(TAG, "Start nach Neustart: versuche sofort zu verbinden")
+            bleManager.autoConnectIfSaved()
+        }
         return START_STICKY
     }
 

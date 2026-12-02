@@ -40,8 +40,20 @@ enum class DeliveryStatus {
     FAILED,
     GROUP_SENT,
     GROUP_WAITING_REPEATER,
-    GROUP_REPEATER_HEARD
+    GROUP_REPEATER_HEARD,
+    ROOM_NOT_LOGGED_IN
 }
+
+enum class RoomLoginStatus {
+    LOGGING_IN,
+    LOGGED_IN,
+    FAILED
+}
+
+data class RoomLoginInfo(
+    val status: RoomLoginStatus,
+    val detail: String = ""
+)
 
 data class MeshContact(
     val pubKeyPrefixHex: String,
@@ -49,7 +61,8 @@ data class MeshContact(
     val originalName: String,
     val aliasName: String,
     val isAllowedForKid: Boolean = false,
-    val nodeType: Int = 1
+    val nodeType: Int = 1,
+    val fullPubKeyHex: String = ""
 ) {
     val displayName: String
         get() = aliasName.trim().ifBlank { originalName.trim() }
@@ -117,6 +130,7 @@ class MeshCoreBleManager(private val context: Context) {
             const val SET_ADVERT_NAME: Byte = 0x08
             const val SYNC_NEXT_MESSAGE: Byte = 0x0A
             const val GET_BATT_AND_STORAGE: Byte = 0x14
+            const val SEND_LOGIN: Byte = 0x1A
             const val GET_CHANNEL: Byte = 0x1F
             const val SET_FLOOD_SCOPE: Byte = 0x36
         }
@@ -125,6 +139,7 @@ class MeshCoreBleManager(private val context: Context) {
             const val OK: Byte = 0x00
             const val ERR: Byte = 0x01
             const val CONTACT: Byte = 0x03
+            const val END_OF_CONTACTS: Byte = 0x04
             const val CODE_SENT: Byte = 0x06
             const val CONTACT_MSG_RECV: Byte = 0x07
             const val CHANNEL_MSG_RECV: Byte = 0x08
@@ -193,9 +208,16 @@ class MeshCoreBleManager(private val context: Context) {
 
         const val BATTERY_POLL_INTERVAL_MS: Long = 60_000L
         const val BATTERY_STALE_TIMEOUT_MS: Long = 180_000L
+        const val ROOM_PASSWORD_MAX_BYTES: Int = 15
+        /** Übliches Standard-Gastpasswort von MeshCore-Roomservern. */
+        const val DEFAULT_ROOM_GUEST_PASSWORD: String = "hello"
+        const val ROOM_LOGIN_TIMEOUT_MS: Long = 45_000L
+        const val TXT_TYPE_SIGNED_PLAIN: Int = 2
         private const val TAG = "MeshCoreBleManager"
 
         const val PUSH_SEND_CONFIRMED: Byte = 0x82.toByte()
+        const val PUSH_LOGIN_SUCCESS: Byte = 0x85.toByte()
+        const val PUSH_LOGIN_FAIL: Byte = 0x86.toByte()
         const val PUSH_MSG_WAITING: Byte = 0x83.toByte()
         const val PUSH_LOG_RX_DATA: Byte = 0x88.toByte()
         const val DEFAULT_WIFI_PORT: Int = 5000
@@ -288,6 +310,10 @@ class MeshCoreBleManager(private val context: Context) {
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected
 
+    private val _roomLogin = MutableStateFlow<Map<String, RoomLoginInfo>>(emptyMap())
+    val roomLogin: StateFlow<Map<String, RoomLoginInfo>> = _roomLogin
+    private val roomLoginTimeoutJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
     private val _discoveredDevices = MutableStateFlow<List<BluetoothDevice>>(emptyList())
     val discoveredDevices: StateFlow<List<BluetoothDevice>> = _discoveredDevices
 
@@ -305,6 +331,7 @@ class MeshCoreBleManager(private val context: Context) {
                     put("aliasName", c.aliasName)
                     put("isAllowedForKid", c.isAllowedForKid)
                     put("nodeType", c.nodeType)
+                    put("fullKey", c.fullPubKeyHex)
                 }
                 arr.put(obj)
             }
@@ -336,7 +363,12 @@ class MeshCoreBleManager(private val context: Context) {
                 val isAllowed = allowedSet.contains(prefixHex) || obj.optBoolean("isAllowedForKid", false)
                 val nodeType = obj.optInt("nodeType", 1)
                 if (nodeType != 2) {
-                    result.add(MeshContact(prefixHex, prefixBytes, origName, savedAlias, isAllowed, nodeType))
+                    result.add(
+                        MeshContact(
+                            prefixHex, prefixBytes, origName, savedAlias, isAllowed, nodeType,
+                            fullPubKeyHex = obj.optString("fullKey", "").lowercase()
+                        )
+                    )
                 }
             }
             result
@@ -420,6 +452,11 @@ class MeshCoreBleManager(private val context: Context) {
             context.registerReceiver(btStateReceiver, filter)
         }
         startReconnectWatchdog()
+        scope.launch {
+            _isConnected.collect { connected ->
+                if (!connected) resetRoomLoginState()
+            }
+        }
     }
 
     private fun loadQuickReplies(): List<String> {
@@ -1582,6 +1619,151 @@ class MeshCoreBleManager(private val context: Context) {
         enqueueCommand(byteArrayOf(MeshCoreCmd.SEND_SELF_ADVERT, 0x01))
     }
 
+    // ---------------- Roomserver-Login ----------------
+
+    fun hasRoomPassword(prefixHex: String): Boolean = prefs.contains("room_pw_$prefixHex")
+
+    private fun loadRoomPassword(prefixHex: String): String? {
+        val token = prefs.getString("room_pw_$prefixHex", null) ?: return null
+        return SecretStore.decrypt(token)
+    }
+
+    private fun saveRoomPassword(prefixHex: String, password: String): Boolean {
+        val clean = password.takeUtf8Bytes(ROOM_PASSWORD_MAX_BYTES)
+        val token = SecretStore.encrypt(clean)
+        if (token == null) {
+            Log.w(TAG, "Roomserver-Passwort konnte nicht verschlüsselt gespeichert werden")
+            return false
+        }
+        prefs.edit().putString("room_pw_$prefixHex", token).apply()
+        return true
+    }
+
+    /** Nur für den PIN-geschützten Admin-Bereich: gespeichertes Passwort zum Anzeigen/Ändern. */
+    fun getRoomPasswordForAdmin(prefixHex: String): String? = loadRoomPassword(prefixHex)
+
+    /** Löscht das gespeicherte Passwort; der Roomserver bleibt freigegeben, meldet sich aber nicht mehr an. */
+    fun removeRoomPassword(prefixHex: String) {
+        Log.i(TAG, "Roomserver-Passwort für $prefixHex gelöscht")
+        clearRoomPassword(prefixHex)
+    }
+
+    private fun clearRoomPassword(prefixHex: String) {
+        roomLoginTimeoutJobs.remove(prefixHex)?.cancel()
+        prefs.edit().remove("room_pw_$prefixHex").apply()
+        _roomLogin.value = _roomLogin.value - prefixHex
+    }
+
+    private fun setRoomLogin(prefixHex: String, status: RoomLoginStatus, detail: String = "") {
+        _roomLogin.value = _roomLogin.value + (prefixHex to RoomLoginInfo(status, detail))
+    }
+
+    private fun resetRoomLoginState() {
+        roomLoginTimeoutJobs.values.forEach { it.cancel() }
+        roomLoginTimeoutJobs.clear()
+        if (_roomLogin.value.isNotEmpty()) _roomLogin.value = emptyMap()
+    }
+
+    private fun hexStringToBytesOrNull(hex: String): ByteArray? {
+        if (hex.isEmpty() || hex.length % 2 != 0) return null
+        return try {
+            ByteArray(hex.length / 2) { idx -> hex.substring(idx * 2, idx * 2 + 2).toInt(16).toByte() }
+        } catch (e: NumberFormatException) {
+            Log.w(TAG, "Ungültiger Hex-String für Schlüssel", e)
+            null
+        }
+    }
+
+    /** Speichert das Passwort verschlüsselt, schaltet den Roomserver frei und meldet sich an. */
+    fun enableRoomContact(prefixHex: String, password: String): Boolean {
+        if (!saveRoomPassword(prefixHex, password)) return false
+        toggleContactAllowed(prefixHex, true)
+        loginToRoom(prefixHex)
+        return true
+    }
+
+    fun loginToRoom(prefixHex: String, allowResync: Boolean = true) {
+        val contact = _contacts.value.firstOrNull { it.pubKeyPrefixHex == prefixHex && it.nodeType == 3 }
+        if (contact == null) {
+            Log.w(TAG, "Roomserver-Login: Kontakt $prefixHex nicht gefunden")
+            return
+        }
+        if (!_isConnected.value) {
+            setRoomLogin(prefixHex, RoomLoginStatus.FAILED, "Nicht mit dem Funkgerät verbunden")
+            return
+        }
+        val password = loadRoomPassword(prefixHex)
+        if (password == null) {
+            setRoomLogin(prefixHex, RoomLoginStatus.FAILED, "Kein Passwort gespeichert")
+            return
+        }
+        val keyBytes = hexStringToBytesOrNull(contact.fullPubKeyHex)
+        if (keyBytes == null || keyBytes.size != 32) {
+            Log.w(TAG, "Roomserver-Login: vollständiger Schlüssel von $prefixHex unbekannt")
+            if (allowResync) {
+                setRoomLogin(prefixHex, RoomLoginStatus.LOGGING_IN, "Kontakte werden aktualisiert")
+                startRoomLoginTimeout(prefixHex)
+                syncContacts()
+            } else {
+                setRoomLogin(prefixHex, RoomLoginStatus.FAILED, "Schlüssel des Roomservers unbekannt")
+            }
+            return
+        }
+        val pwBytes = password.toByteArray(Charsets.UTF_8)
+        // [Befehl][32 Byte Schlüssel][Passwort][0x00]
+        val cmd = ByteArray(1 + 32 + pwBytes.size + 1)
+        cmd[0] = MeshCoreCmd.SEND_LOGIN
+        System.arraycopy(keyBytes, 0, cmd, 1, 32)
+        System.arraycopy(pwBytes, 0, cmd, 33, pwBytes.size)
+        Log.i(TAG, "Roomserver-Login an $prefixHex gesendet (Passwortlänge ${pwBytes.size} Bytes)")
+        setRoomLogin(prefixHex, RoomLoginStatus.LOGGING_IN)
+        enqueueCommand(cmd, expectsDeviceResponse = true)
+
+        startRoomLoginTimeout(prefixHex)
+    }
+
+    private fun startRoomLoginTimeout(prefixHex: String) {
+        roomLoginTimeoutJobs.remove(prefixHex)?.cancel()
+        roomLoginTimeoutJobs[prefixHex] = scope.launch {
+            delay(ROOM_LOGIN_TIMEOUT_MS)
+            if (_roomLogin.value[prefixHex]?.status == RoomLoginStatus.LOGGING_IN) {
+                Log.w(TAG, "Roomserver $prefixHex: keine Login-Antwort innerhalb von ${ROOM_LOGIN_TIMEOUT_MS / 1000} s")
+                setRoomLogin(prefixHex, RoomLoginStatus.FAILED, "Keine Antwort vom Roomserver")
+            }
+            roomLoginTimeoutJobs.remove(prefixHex)
+        }
+    }
+
+    private fun loginAllAllowedRooms() {
+        val allowed = prefs.getStringSet("allowed_contacts", emptySet()) ?: emptySet()
+        _contacts.value
+            .filter { it.nodeType == 3 && allowed.contains(it.pubKeyPrefixHex) && hasRoomPassword(it.pubKeyPrefixHex) }
+            .filter { c ->
+                val info = _roomLogin.value[c.pubKeyPrefixHex]
+                // Bereits angemeldet oder Login-Befehl schon unterwegs: nicht erneut senden
+                !(info?.status == RoomLoginStatus.LOGGED_IN ||
+                    (info?.status == RoomLoginStatus.LOGGING_IN && info.detail.isEmpty()))
+            }
+            .forEach { loginToRoom(it.pubKeyPrefixHex, allowResync = false) }
+    }
+
+    private fun handleRoomLoginResult(frame: ByteArray, success: Boolean) {
+        // [Opcode][Rechte/Reserviert][6 Byte Schlüssel-Präfix]...
+        if (frame.size < 8) {
+            Log.w(TAG, "Login-Antwort zu kurz (${frame.size} Bytes)")
+            return
+        }
+        val prefixHex = frame.copyOfRange(2, 8).joinToString("") { "%02x".format(it) }
+        roomLoginTimeoutJobs.remove(prefixHex)?.cancel()
+        if (success) {
+            Log.i(TAG, "Roomserver $prefixHex: Login erfolgreich (Rechte-Byte=0x%02X)".format(frame[1].toInt() and 0xFF))
+            setRoomLogin(prefixHex, RoomLoginStatus.LOGGED_IN)
+        } else {
+            Log.w(TAG, "Roomserver $prefixHex: Login abgelehnt")
+            setRoomLogin(prefixHex, RoomLoginStatus.FAILED, "Passwort falsch oder Zugang abgelehnt")
+        }
+    }
+
     fun syncContacts() {
         enqueueCommand(byteArrayOf(MeshCoreCmd.GET_CONTACTS))
     }
@@ -1784,6 +1966,27 @@ class MeshCoreBleManager(private val context: Context) {
             ChatTargetType.CONTACT -> {
                 val contact = target.contact ?: return
                 val textBytes = cleanText.toByteArray(Charsets.UTF_8)
+                Log.d(TAG, "Sende an Kontakt ${contact.pubKeyPrefixHex}, Knotentyp=${contact.nodeType} (1=Chat, 3=Roomserver)")
+                if (contact.nodeType == 3) {
+                    val loginStatus = _roomLogin.value[contact.pubKeyPrefixHex]?.status
+                    if (loginStatus != RoomLoginStatus.LOGGED_IN) {
+                        Log.w(TAG, "Roomserver ${contact.pubKeyPrefixHex}: nicht angemeldet, Nachricht wird nicht gesendet")
+                        updateMessages { list ->
+                            list + ChatMessage(
+                                id = msgId,
+                                targetId = target.id,
+                                text = cleanText,
+                                isFromMe = true,
+                                deliveryStatus = DeliveryStatus.ROOM_NOT_LOGGED_IN,
+                                expectedAckTags = emptyList()
+                            )
+                        }
+                        if (loginStatus != RoomLoginStatus.LOGGING_IN && hasRoomPassword(contact.pubKeyPrefixHex)) {
+                            loginToRoom(contact.pubKeyPrefixHex)
+                        }
+                        return
+                    }
+                }
 
                 fun buildDirectPacket(tagEpochSec: Int, attemptIndex: Int): ByteArray {
                     val buffer = ByteBuffer.allocate(1 + 1 + 1 + 4 + 6 + textBytes.size).order(ByteOrder.LITTLE_ENDIAN)
@@ -1931,6 +2134,7 @@ class MeshCoreBleManager(private val context: Context) {
         if (frame.size < 6) return
         val expectedAck = ByteBuffer.wrap(frame, 2, 4).order(ByteOrder.LITTLE_ENDIAN).int
         val msgId = lastSentDirectMsgId ?: return
+        Log.d(TAG, "CODE_SENT: flood=${frame[1].toInt() and 0xFF}, erwarteter ACK=0x%08X, Nachricht=$msgId".format(expectedAck))
         updateMessages { list ->
             list.map { m ->
                 if (m.id == msgId && m.isFromMe && m.deliveryStatus == DeliveryStatus.SENDING) {
@@ -1947,12 +2151,16 @@ class MeshCoreBleManager(private val context: Context) {
 
     private fun markDirectMessageDelivered(ackTag: Int?) {
         if (ackTag == null) return
+        Log.d(TAG, "SEND_CONFIRMED: ACK=0x%08X".format(ackTag))
         val currentList = _messages.value
         val targetMsg = currentList.firstOrNull { msg ->
             msg.isFromMe &&
                 msg.deliveryStatus == DeliveryStatus.SENDING &&
                 msg.expectedAckTags.contains(ackTag)
-        } ?: return
+        } ?: run {
+            Log.d(TAG, "SEND_CONFIRMED: ACK=0x%08X passt zu keiner wartenden Nachricht".format(ackTag))
+            return
+        }
 
         val confirmedMsgId = targetMsg.id
         activeSendJobs.remove(confirmedMsgId)?.cancel()
@@ -2348,6 +2556,11 @@ class MeshCoreBleManager(private val context: Context) {
                 } else null
                 markDirectMessageDelivered(ackTag)
             }
+            MeshCoreResp.END_OF_CONTACTS -> {
+                loginAllAllowedRooms()
+            }
+            PUSH_LOGIN_SUCCESS -> handleRoomLoginResult(frame, true)
+            PUSH_LOGIN_FAIL -> handleRoomLoginResult(frame, false)
             PUSH_MSG_WAITING -> {
                 enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
             }
@@ -2375,6 +2588,7 @@ class MeshCoreBleManager(private val context: Context) {
                 if (frame.size >= 132) {
                     val nodeType = if (frame.size > 33) (frame[33].toInt() and 0xFF) else 1
                     val prefixBytes = frame.copyOfRange(1, 7)
+                    val fullKeyHex = frame.copyOfRange(1, 33).joinToString("") { "%02x".format(it) }
                     val prefixHex = prefixBytes.joinToString("") { "%02x".format(it) }
                     if (nodeType == 2) {
                         val filtered = _contacts.value.filterNot { it.pubKeyPrefixHex == prefixHex }
@@ -2391,7 +2605,7 @@ class MeshCoreBleManager(private val context: Context) {
                         val isAllowed = allowedSet.contains(prefixHex)
 
                         val updated = _contacts.value.filterNot { it.pubKeyPrefixHex == prefixHex } +
-                                MeshContact(prefixHex, prefixBytes, origName, aliasName, isAllowed, nodeType)
+                                MeshContact(prefixHex, prefixBytes, origName, aliasName, isAllowed, nodeType, fullPubKeyHex = fullKeyHex)
                         _contacts.value = updated
                         saveCachedContacts(updated)
                         refreshExistingMessageSenderNames(updated)
@@ -2438,8 +2652,7 @@ class MeshCoreBleManager(private val context: Context) {
                 if (frame.size > 13) {
                     val prefixHex = frame.copyOfRange(1, 7).joinToString("") { "%02x".format(it) }
                     val tsMs = extractEpochMs(frame, 9)
-                    val text = decodeCleanUtf8(frame.copyOfRange(13, frame.size))
-                    if (text.isNotBlank()) addIncomingContactMessageIfAllowed(prefixHex, text, tsMs)
+                    processIncomingContactText(prefixHex, frame[8].toInt() and 0xFF, frame.copyOfRange(13, frame.size), tsMs)
                 }
                 enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
             }
@@ -2447,8 +2660,7 @@ class MeshCoreBleManager(private val context: Context) {
                 if (frame.size > 16) {
                     val prefixHex = frame.copyOfRange(4, 10).joinToString("") { "%02x".format(it) }
                     val tsMs = extractEpochMs(frame, 12)
-                    val text = decodeCleanUtf8(frame.copyOfRange(16, frame.size))
-                    if (text.isNotBlank()) addIncomingContactMessageIfAllowed(prefixHex, text, tsMs)
+                    processIncomingContactText(prefixHex, frame[11].toInt() and 0xFF, frame.copyOfRange(16, frame.size), tsMs)
                 }
                 enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
             }
@@ -2511,7 +2723,21 @@ class MeshCoreBleManager(private val context: Context) {
         return sb.toString().replace("\r", " ").replace("\n", " ").trim()
     }
 
-    private fun addIncomingContactMessageIfAllowed(prefixHex: String, text: String, @Suppress("UNUSED_PARAMETER") msgTimestampMs: Long = System.currentTimeMillis()) {
+    /** Roomserver-Beiträge (txt_type 2) tragen die ersten 4 Bytes des Autor-Schlüssels vor dem Text. */
+    private fun processIncomingContactText(prefixHex: String, txtType: Int, payload: ByteArray, tsMs: Long) {
+        var author: String? = null
+        var body = payload
+        if (txtType == TXT_TYPE_SIGNED_PLAIN && payload.size > 4) {
+            val authorHex = payload.copyOfRange(0, 4).joinToString("") { "%02x".format(it) }
+            author = _contacts.value.firstOrNull { it.pubKeyPrefixHex.startsWith(authorHex) }?.displayName
+                ?: "Teilnehmer $authorHex"
+            body = payload.copyOfRange(4, payload.size)
+        }
+        val text = decodeCleanUtf8(body)
+        if (text.isNotBlank()) addIncomingContactMessageIfAllowed(prefixHex, text, tsMs, author)
+    }
+
+    private fun addIncomingContactMessageIfAllowed(prefixHex: String, text: String, @Suppress("UNUSED_PARAMETER") msgTimestampMs: Long = System.currentTimeMillis(), authorName: String? = null) {
         val allowedSet = prefs.getStringSet("allowed_contacts", emptySet()) ?: emptySet()
         if (!allowedSet.contains(prefixHex)) return
 
@@ -2521,7 +2747,7 @@ class MeshCoreBleManager(private val context: Context) {
         updateMessages { list ->
             list + ChatMessage(
                 targetId = prefixHex,
-                senderName = senderDisplay,
+                senderName = authorName ?: senderDisplay,
                 text = text,
                 isFromMe = false,
                 deliveryStatus = DeliveryStatus.DELIVERED,
@@ -2562,6 +2788,7 @@ class MeshCoreBleManager(private val context: Context) {
         } else {
             current.remove(prefixHex)
             removeUnreadTargetId(prefixHex)
+            clearRoomPassword(prefixHex)
         }
         prefs.edit().putStringSet("allowed_contacts", current).apply()
 
