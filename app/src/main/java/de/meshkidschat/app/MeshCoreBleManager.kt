@@ -171,11 +171,11 @@ class MeshCoreBleManager(private val context: Context) {
         }
 
         fun String.utf8ByteLength(): Int = toByteArray(Charsets.UTF_8).size
-        val DEFAULT_QUICK_REPLIES: List<String> = listOf(
-            "Hallo!",
-            "Bin gut angekommen!",
-            "Ich komme jetzt nach Hause",
-            "Kannst du mich abholen?"
+        val DEFAULT_QUICK_REPLIES: List<String> get() = listOf(
+            tr("Hallo!"),
+            tr("Bin gut angekommen!"),
+            tr("Ich komme jetzt nach Hause"),
+            tr("Kannst du mich abholen?")
         )
         val KNOWN_SCOPES: List<String> = listOf(
             "at-ost", "at-sued", "at-west", "at-w", "at-noe", "at-bgld", "at-stmk", "at-ktn",
@@ -308,7 +308,7 @@ class MeshCoreBleManager(private val context: Context) {
         prefs.edit().putBoolean("manual_disconnect", value).apply()
     }
 
-    private val _connectionState = MutableStateFlow("Getrennt")
+    private val _connectionState = MutableStateFlow(tr("Getrennt"))
     val connectionState: StateFlow<String> = _connectionState
 
     private val _isConnected = MutableStateFlow(false)
@@ -442,7 +442,7 @@ class MeshCoreBleManager(private val context: Context) {
                 } else if (state == BluetoothAdapter.STATE_OFF) {
                     _isConnected.value = false
                     isConnecting = false
-                    _connectionState.value = "Bluetooth aus – warte..."
+                    _connectionState.value = tr("Bluetooth aus – warte...")
                 }
             }
         }
@@ -476,6 +476,13 @@ class MeshCoreBleManager(private val context: Context) {
         } catch (e: Exception) {
             Log.w(TAG, "Schnellantworten nicht lesbar, nutze Standardwerte", e)
             DEFAULT_QUICK_REPLIES
+        }
+    }
+
+    /** Nach einem Sprachwechsel: nicht angepasste Standard-Schnelltexte in der neuen Sprache anzeigen. */
+    fun onLanguageChanged() {
+        if (!prefs.contains("quick_replies_json")) {
+            _quickReplies.value = DEFAULT_QUICK_REPLIES
         }
     }
 
@@ -777,10 +784,10 @@ class MeshCoreBleManager(private val context: Context) {
             if (manager.getNotificationChannel(channelId) == null) {
                 val channel = NotificationChannel(
                     channelId,
-                    "Neue Nachrichten",
+                    tr("Neue Nachrichten"),
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Benachrichtigungen bei neuen Chat-Nachrichten"
+                    description = tr("Benachrichtigungen bei neuen Chat-Nachrichten")
                     enableVibration(true)
                     setShowBadge(true)
                 }
@@ -815,7 +822,7 @@ class MeshCoreBleManager(private val context: Context) {
                 openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val title = senderTitle.ifBlank { "Neue Nachricht" }
+            val title = senderTitle.ifBlank { tr("Neue Nachricht") }
             val notifId = 2000 + ((targetId.hashCode() and 0x0FFF))
             nextIncomingNotificationId = notifId
 
@@ -952,7 +959,7 @@ class MeshCoreBleManager(private val context: Context) {
         resetCommandQueueState(clearQueue = true)
         disconnectBleQuietly()
         disconnectWifiQuietly(cancelReaderJob = true)
-        _connectionState.value = "Getrennt"
+        _connectionState.value = tr("Getrennt")
         MeshCoreForegroundService.stopService(context)
     }
 
@@ -1040,7 +1047,7 @@ class MeshCoreBleManager(private val context: Context) {
         val safePort = if (port in 1..65535) port else DEFAULT_WIFI_PORT
         if (targetHost.isEmpty()) {
             _isConnected.value = false
-            _connectionState.value = "WLAN: IP-Adresse oder Hostname fehlt"
+            _connectionState.value = tr("WLAN: IP-Adresse oder Hostname fehlt")
             return
         }
         if (wifiConnecting) return
@@ -1051,7 +1058,7 @@ class MeshCoreBleManager(private val context: Context) {
         prepareForNodeSwitch("WIFI:${targetHost.lowercase()}:$safePort")
         wifiConnecting = true
         _isConnected.value = false
-        _connectionState.value = "WLAN verbinde ($targetHost:$safePort)..."
+        _connectionState.value = tr("WLAN verbinde ({0}:{1})...", targetHost, safePort)
 
         wifiReaderJob = scope.launch {
             var socket: java.net.Socket? = null
@@ -1073,7 +1080,7 @@ class MeshCoreBleManager(private val context: Context) {
                 wifiConnecting = false
                 lastWifiRxAtMs = System.currentTimeMillis()
                 _isConnected.value = true
-                _connectionState.value = "WLAN verbunden ($targetHost:$safePort)"
+                _connectionState.value = tr("WLAN verbunden ({0}:{1})", targetHost, safePort)
                 initializeMeshCoreSession()
                 startWifiKeepalive(newSocket)
 
@@ -1144,7 +1151,7 @@ class MeshCoreBleManager(private val context: Context) {
                 }
                 if (_connectionMode.value == "WIFI") {
                     _isConnected.value = false
-                    _connectionState.value = if (wasManual) "Getrennt" else "WLAN getrennt – verbinde neu..."
+                    _connectionState.value = if (wasManual) tr("Getrennt") else tr("WLAN getrennt – verbinde neu...")
                 }
             }
         }
@@ -1208,13 +1215,13 @@ class MeshCoreBleManager(private val context: Context) {
         val savedAddress = addressOverride ?: prefs.getString("saved_mac", null) ?: return
         val adapter = bluetoothAdapter ?: return
         if (!adapter.isEnabled) {
-            _connectionState.value = "Bluetooth aus – warte..."
+            _connectionState.value = tr("Bluetooth aus – warte...")
             return
         }
 
         isConnecting = true
         connectAttemptStartedAtMs = System.currentTimeMillis()
-        _connectionState.value = "Verbinde automatisch neu..."
+        _connectionState.value = tr("Verbinde automatisch neu...")
         try {
             val device = adapter.getRemoteDevice(savedAddress)
             withContext(Dispatchers.Main) {
@@ -1245,11 +1252,11 @@ class MeshCoreBleManager(private val context: Context) {
     fun startScan(): Boolean {
         val adapter = bluetoothAdapter
         if (adapter == null) {
-            _connectionState.value = "Kein Bluetooth-Adapter gefunden"
+            _connectionState.value = tr("Kein Bluetooth-Adapter gefunden")
             return false
         }
         if (!adapter.isEnabled) {
-            _connectionState.value = "Bitte Bluetooth einschalten"
+            _connectionState.value = tr("Bitte Bluetooth einschalten")
             return false
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -1258,13 +1265,13 @@ class MeshCoreBleManager(private val context: Context) {
                 android.Manifest.permission.BLUETOOTH_SCAN
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
             if (!hasScan) {
-                _connectionState.value = "Berechtigung 'Geräte in der Nähe' fehlt"
+                _connectionState.value = tr("Berechtigung 'Geräte in der Nähe' fehlt")
                 return false
             }
         }
         val scanner = adapter.bluetoothLeScanner
         if (scanner == null) {
-            _connectionState.value = "BLE-Scanner nicht verfügbar"
+            _connectionState.value = tr("BLE-Scanner nicht verfügbar")
             return false
         }
 
@@ -1286,7 +1293,7 @@ class MeshCoreBleManager(private val context: Context) {
             scanner.startScan(listOf(uuidFilter), settings, scanCallback)
         } catch (e: SecurityException) {
             Log.w(TAG, "BLE-Scan: Berechtigung fehlt", e)
-            _connectionState.value = "BLE-Scan durch Berechtigung blockiert"
+            _connectionState.value = tr("BLE-Scan durch Berechtigung blockiert")
             return false
         } catch (e: Exception) {
             Log.w(TAG, "BLE-Scan mit UUID-Filter fehlgeschlagen, versuche ohne Filter", e)
@@ -1294,7 +1301,7 @@ class MeshCoreBleManager(private val context: Context) {
                 scanner.startScan(emptyList(), settings, scanCallback)
             } catch (e: Exception) {
                 Log.w(TAG, "BLE-Scan ohne Filter fehlgeschlagen", e)
-                _connectionState.value = "BLE-Scan konnte nicht gestartet werden"
+                _connectionState.value = tr("BLE-Scan konnte nicht gestartet werden")
                 return false
             }
         }
@@ -1356,7 +1363,7 @@ class MeshCoreBleManager(private val context: Context) {
         }
 
         override fun onScanFailed(errorCode: Int) {
-            _connectionState.value = "BLE-Scan Fehler ($errorCode)"
+            _connectionState.value = tr("BLE-Scan Fehler ({0})", errorCode)
         }
     }
 
@@ -1366,7 +1373,7 @@ class MeshCoreBleManager(private val context: Context) {
         MeshCoreForegroundService.startService(context)
         isConnecting = true
         connectAttemptStartedAtMs = System.currentTimeMillis()
-        _connectionState.value = "Verbinde..."
+        _connectionState.value = tr("Verbinde...")
         prefs.edit().putString("saved_mac", device.address).apply()
         prepareForNodeSwitch("BLE:${device.address.uppercase()}")
         scope.launch(Dispatchers.Main) {
@@ -1391,7 +1398,7 @@ class MeshCoreBleManager(private val context: Context) {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 isConnecting = false
-                _connectionState.value = "Suche Dienste..."
+                _connectionState.value = tr("Suche Dienste...")
                 scope.launch(Dispatchers.Main) {
                     delay(200)
                     try {
@@ -1422,10 +1429,10 @@ class MeshCoreBleManager(private val context: Context) {
                     bluetoothGatt = null
                 }
                 if (!manualDisconnect && prefs.getString("saved_mac", null) != null) {
-                    _connectionState.value = "Verbindung unterbrochen – stelle wieder her..."
+                    _connectionState.value = tr("Verbindung unterbrochen – stelle wieder her...")
                     scheduleReconnect(immediate = false)
                 } else {
-                    _connectionState.value = "Getrennt"
+                    _connectionState.value = tr("Getrennt")
                 }
             }
         }
@@ -1455,13 +1462,13 @@ class MeshCoreBleManager(private val context: Context) {
                 } else {
                     isConnecting = false
                     _isConnected.value = true
-                    _connectionState.value = "Verbunden"
+                    _connectionState.value = tr("Verbunden")
                     initializeMeshCoreSession()
                 }
             } else {
                 isConnecting = false
                 _isConnected.value = true
-                _connectionState.value = "Verbunden"
+                _connectionState.value = tr("Verbunden")
                 initializeMeshCoreSession()
             }
         }
@@ -1469,7 +1476,7 @@ class MeshCoreBleManager(private val context: Context) {
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             isConnecting = false
             _isConnected.value = true
-            _connectionState.value = "Verbunden"
+            _connectionState.value = tr("Verbunden")
             initializeMeshCoreSession()
         }
 
@@ -1693,23 +1700,23 @@ class MeshCoreBleManager(private val context: Context) {
             return
         }
         if (!_isConnected.value) {
-            setRoomLogin(prefixHex, RoomLoginStatus.FAILED, "Nicht mit dem Funkgerät verbunden")
+            setRoomLogin(prefixHex, RoomLoginStatus.FAILED, tr("Nicht mit dem Funkgerät verbunden"))
             return
         }
         val password = loadRoomPassword(prefixHex)
         if (password == null) {
-            setRoomLogin(prefixHex, RoomLoginStatus.FAILED, "Kein Passwort gespeichert")
+            setRoomLogin(prefixHex, RoomLoginStatus.FAILED, tr("Kein Passwort gespeichert"))
             return
         }
         val keyBytes = hexStringToBytesOrNull(contact.fullPubKeyHex)
         if (keyBytes == null || keyBytes.size != 32) {
             Log.w(TAG, "Roomserver-Login: vollständiger Schlüssel von $prefixHex unbekannt")
             if (allowResync) {
-                setRoomLogin(prefixHex, RoomLoginStatus.LOGGING_IN, "Kontakte werden aktualisiert")
+                setRoomLogin(prefixHex, RoomLoginStatus.LOGGING_IN, tr("Kontakte werden aktualisiert"))
                 startRoomLoginTimeout(prefixHex)
                 syncContacts()
             } else {
-                setRoomLogin(prefixHex, RoomLoginStatus.FAILED, "Schlüssel des Roomservers unbekannt")
+                setRoomLogin(prefixHex, RoomLoginStatus.FAILED, tr("Schlüssel des Roomservers unbekannt"))
             }
             return
         }
@@ -1732,7 +1739,7 @@ class MeshCoreBleManager(private val context: Context) {
             delay(ROOM_LOGIN_TIMEOUT_MS)
             if (_roomLogin.value[prefixHex]?.status == RoomLoginStatus.LOGGING_IN) {
                 Log.w(TAG, "Roomserver $prefixHex: keine Login-Antwort innerhalb von ${ROOM_LOGIN_TIMEOUT_MS / 1000} s")
-                setRoomLogin(prefixHex, RoomLoginStatus.FAILED, "Keine Antwort vom Roomserver")
+                setRoomLogin(prefixHex, RoomLoginStatus.FAILED, tr("Keine Antwort vom Roomserver"))
             }
             roomLoginTimeoutJobs.remove(prefixHex)
         }
@@ -1764,7 +1771,7 @@ class MeshCoreBleManager(private val context: Context) {
             setRoomLogin(prefixHex, RoomLoginStatus.LOGGED_IN)
         } else {
             Log.w(TAG, "Roomserver $prefixHex: Login abgelehnt")
-            setRoomLogin(prefixHex, RoomLoginStatus.FAILED, "Passwort falsch oder Zugang abgelehnt")
+            setRoomLogin(prefixHex, RoomLoginStatus.FAILED, tr("Passwort falsch oder Zugang abgelehnt"))
         }
     }
 
@@ -1956,6 +1963,27 @@ class MeshCoreBleManager(private val context: Context) {
         val nodeName = _deviceNodeName.value.trim()
         val overhead = if (nodeName.isNotEmpty()) (nodeName.utf8ByteLength() + 2) else 0
         return (MAX_TEXT_BYTES - overhead).coerceAtLeast(32)
+    }
+
+    /**
+     * Sendet eine nicht zugestellte Einzelchat-Nachricht erneut. Die alte Nachricht wird entfernt
+     * und der Text neu gesendet (neuer Zeitstempel, neue Bestätigungs-Tags).
+     */
+    fun retryMessage(target: ChatTarget, messageId: String) {
+        if (target.type != ChatTargetType.CONTACT) return
+        val msg = _messages.value.firstOrNull { it.id == messageId && it.isFromMe && it.targetId == target.id }
+        if (msg == null) {
+            Log.w(TAG, "Wiederholen: Nachricht $messageId nicht gefunden")
+            return
+        }
+        if (msg.deliveryStatus != DeliveryStatus.FAILED && msg.deliveryStatus != DeliveryStatus.ROOM_NOT_LOGGED_IN) {
+            Log.d(TAG, "Wiederholen: Nachricht $messageId hat Status ${msg.deliveryStatus}, nichts zu tun")
+            return
+        }
+        Log.i(TAG, "Wiederholen: sende Nachricht $messageId erneut an ${target.id}")
+        activeSendJobs.remove(messageId)?.cancel()
+        updateMessages { list -> list.filterNot { it.id == messageId } }
+        sendMessage(target, msg.text)
     }
 
     fun sendMessage(target: ChatTarget, text: String) {
@@ -2359,7 +2387,7 @@ class MeshCoreBleManager(private val context: Context) {
                     resetCommandQueueState(clearQueue = false)
                     closeWifiSocketAndStreams()
                     _isConnected.value = false
-                    _connectionState.value = "WLAN getrennt – verbinde neu..."
+                    _connectionState.value = tr("WLAN getrennt – verbinde neu...")
                 }
             }
             return
@@ -2735,7 +2763,7 @@ class MeshCoreBleManager(private val context: Context) {
         if (txtType == TXT_TYPE_SIGNED_PLAIN && payload.size > 4) {
             val authorHex = payload.copyOfRange(0, 4).joinToString("") { "%02x".format(it) }
             author = _contacts.value.firstOrNull { it.pubKeyPrefixHex.startsWith(authorHex) }?.displayName
-                ?: "Teilnehmer $authorHex"
+                ?: tr("Teilnehmer {0}", authorHex)
             body = payload.copyOfRange(4, payload.size)
         }
         val text = decodeCleanUtf8(body)
@@ -2748,7 +2776,7 @@ class MeshCoreBleManager(private val context: Context) {
 
         val senderDisplay = _contacts.value.firstOrNull { it.pubKeyPrefixHex == prefixHex }?.displayName
         val receivedTs = System.currentTimeMillis()
-        val resolvedTitle = senderDisplay?.takeIf { it.isNotBlank() } ?: "Kontakt $prefixHex"
+        val resolvedTitle = senderDisplay?.takeIf { it.isNotBlank() } ?: tr("Kontakt {0}", prefixHex)
         updateMessages { list ->
             list + ChatMessage(
                 targetId = prefixHex,
@@ -2770,7 +2798,7 @@ class MeshCoreBleManager(private val context: Context) {
         val targetId = "ch_$channelIndex"
         val receivedTs = System.currentTimeMillis()
         val channelTitle = _channels.value.firstOrNull { it.index == channelIndex }?.displayName
-            ?: "Kanal $channelIndex"
+            ?: tr("Kanal {0}", channelIndex)
         val notifTitle = if (!sender.isNullOrBlank()) "$channelTitle · $sender" else channelTitle
         updateMessages { list ->
             list + ChatMessage(

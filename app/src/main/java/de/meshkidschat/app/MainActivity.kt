@@ -15,7 +15,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -60,17 +63,18 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
     private lateinit var bleManager: MeshCoreBleManager
-    private lateinit var pinManager: ParentPinManager
+    private lateinit var pinManager: AdminPinManager
     private val pendingOpenTargetId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         bleManager = MeshCoreForegroundService.getOrCreateSharedManager(applicationContext)
-        pinManager = ParentPinManager(this)
+        pinManager = AdminPinManager(this)
         if (!bleManager.isManualDisconnect() && bleManager.hasSavedConnectionTarget()) {
             MeshCoreForegroundService.startService(applicationContext)
         }
@@ -108,7 +112,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MeshKidsApp(
     bleManager: MeshCoreBleManager,
-    pinManager: ParentPinManager,
+    pinManager: AdminPinManager,
     pendingOpenTargetId: kotlinx.coroutines.flow.StateFlow<String?> = kotlinx.coroutines.flow.MutableStateFlow(null)
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -268,31 +272,45 @@ fun MeshKidsApp(
     }
 
     var showPinDialog by remember { mutableStateOf(false) }
-    var showParentSettings by remember { mutableStateOf(false) }
+    var showAdminSettings by remember { mutableStateOf(false) }
+    // Name aus dem Gruppenchat (5 s gehalten): wird nach der PIN-Abfrage im Admin-Bereich als Alias-Vorlage eingetragen
+    var pendingAliasName by remember { mutableStateOf<String?>(null) }
+    val languageContext = androidx.compose.ui.platform.LocalContext.current
 
-    BackHandler(enabled = showParentSettings || showPinDialog || selectedTargetId != null) {
+    // Bei Sprachwechsel: Standard-Schnelltexte in der neuen Sprache anzeigen
+    LaunchedEffect(AppLanguage.current) {
+        bleManager.onLanguageChanged()
+    }
+
+    BackHandler(enabled = showAdminSettings || showPinDialog || selectedTargetId != null) {
         when {
-            showParentSettings -> showParentSettings = false
-            showPinDialog -> showPinDialog = false
+            showAdminSettings -> {
+                showAdminSettings = false
+                pendingAliasName = null
+            }
+            showPinDialog -> {
+                showPinDialog = false
+                pendingAliasName = null
+            }
             selectedTargetId != null -> selectedTargetId = null
         }
     }
 
     if (showBatteryInfoDialog) {
         val diagText = when {
-            !isConnected -> "Keine aktive Verbindung zum Funkgerät ($connectionState)."
+            !isConnected -> tr("Keine aktive Verbindung zum Funkgerät ({0}).", connectionState)
             batteryMilliVolts == null || batteryPercent == null ->
-                "Noch keine gültige Akku-Antwort vom Funkgerät erhalten."
+                tr("Noch keine gültige Akku-Antwort vom Funkgerät erhalten.")
             else -> {
                 val voltsFormatted = "%.2f V".format(batteryMilliVolts!! / 1000f)
                 val ageSec = batteryUpdatedAtMs?.let { ((System.currentTimeMillis() - it) / 1000L).coerceAtLeast(0L) }
-                val ageInfo = if (ageSec != null) " (vor ${ageSec}s aktualisiert)" else ""
-                "Akkustand: $batteryPercent% ($voltsFormatted)$ageInfo"
+                val ageInfo = if (ageSec != null) tr(" (vor {0}s aktualisiert)", ageSec) else ""
+                tr("Akkustand: {0}% ({1}){2}", batteryPercent, voltsFormatted, ageInfo)
             }
         }
         AlertDialog(
             onDismissRequest = { showBatteryInfoDialog = false },
-            title = { Text("Funkgerät-Akku") },
+            title = { Text(tr("Funkgerät-Akku")) },
             text = { Text(diagText) },
             confirmButton = {
                 TextButton(onClick = { showBatteryInfoDialog = false }) {
@@ -303,23 +321,32 @@ fun MeshKidsApp(
     }
 
     if (showPinDialog) {
-        ParentPinDialog(
+        AdminPinDialog(
             pinManager = pinManager,
-            onDismiss = { showPinDialog = false },
+            onDismiss = {
+                showPinDialog = false
+                pendingAliasName = null
+            },
             onUnlocked = {
                 showPinDialog = false
-                showParentSettings = true
+                showAdminSettings = true
+                // Beim ersten Öffnen des Admin-Bereichs gilt die angezeigte Sprache als gewählt
+                AppLanguage.confirmCurrent(languageContext)
             }
         )
     }
 
-    if (showParentSettings) {
-        ParentSettingsScreen(
+    if (showAdminSettings) {
+        AdminSettingsScreen(
             bleManager = bleManager,
             pinManager = pinManager,
             checkBlePermissionsGranted = { checkBlePermissionsGranted() },
             requestBlePermissions = { perms -> permissionLauncher.launch(perms) },
-            onBack = { showParentSettings = false }
+            prefillAliasName = pendingAliasName,
+            onBack = {
+                showAdminSettings = false
+                pendingAliasName = null
+            }
         )
         return
     }
@@ -332,18 +359,18 @@ fun MeshKidsApp(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (selectedTarget != null) {
                             IconButton(onClick = { selectedTargetId = null }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück", tint = Color.White)
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Zurück"), tint = Color.White)
                             }
                         }
                         Column {
                             Text(
-                                text = selectedTarget?.title ?: "Meine Nachrichten",
+                                text = selectedTarget?.title ?: tr("Meine Nachrichten"),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 22.sp,
                                 color = Color.White
                             )
                             Text(
-                                text = if (isConnected) "Funkgerät bereit" else connectionState,
+                                text = if (isConnected) tr("Funkgerät bereit") else connectionState,
                                 fontSize = 13.sp,
                                 color = if (isConnected) Color(0xFFB9F6CA) else Color(0xFFFFCDD2)
                             )
@@ -416,8 +443,8 @@ fun MeshKidsApp(
                         else -> Icons.Default.BatteryFull
                     }
                     val batteryDesc = when {
-                        pct == null -> "Akku nicht verfügbar"
-                        else -> "Akku $pct Prozent"
+                        pct == null -> tr("Akku nicht verfügbar")
+                        else -> tr("Akku {0} Prozent", pct)
                     }
                     Box(
                         modifier = Modifier
@@ -437,7 +464,7 @@ fun MeshKidsApp(
                     IconButton(onClick = { showPinDialog = true }) {
                         Icon(
                             imageVector = Icons.Default.Settings,
-                            contentDescription = "Admin-Einstellungen",
+                            contentDescription = tr("Admin-Einstellungen"),
                             tint = Color.White
                         )
                     }
@@ -485,7 +512,12 @@ fun MeshKidsApp(
                     quickReplies = quickReplies,
                     isConnected = isConnected,
                     maxPayloadBytes = maxPayloadBytes,
-                    onSendMessage = { text -> bleManager.sendMessage(selectedTarget, text) }
+                    onSendMessage = { text -> bleManager.sendMessage(selectedTarget, text) },
+                    onRetryMessage = { m -> bleManager.retryMessage(selectedTarget, m.id) },
+                    onSenderNameLongPress = { name ->
+                        pendingAliasName = name
+                        showPinDialog = true
+                    }
                 )
             }
         }
@@ -521,13 +553,13 @@ fun KidTargetListScreen(
             Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(64.dp), tint = Color.Gray)
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "Noch keine Chats freigegeben",
+                text = tr("Noch keine Chats freigegeben"),
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Bitte den Admin, oben rechts auf das Zahnrad zu tippen, um Kontakte oder Gruppenchats freizugeben.",
+                text = tr("Bitte den Admin, oben rechts auf das Zahnrad zu tippen, um Kontakte oder Gruppenchats freizugeben."),
                 fontSize = 16.sp,
                 color = Color.DarkGray
             )
@@ -583,7 +615,7 @@ fun KidTargetListScreen(
                                         shape = RoundedCornerShape(8.dp)
                                     ) {
                                         Text(
-                                            text = "NEU",
+                                            text = tr("NEU"),
                                             color = Color.White,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
@@ -593,7 +625,7 @@ fun KidTargetListScreen(
                                 }
                             }
                             Text(
-                                text = lastMsg?.text ?: if (isGroup) "Gruppenchat" else "Tippe hier zum Schreiben!",
+                                text = lastMsg?.text ?: if (isGroup) tr("Gruppenchat") else tr("Tippe hier zum Schreiben!"),
                                 fontSize = 15.sp,
                                 fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (isUnread) Color.Black else Color.Gray,
@@ -637,6 +669,8 @@ private fun buildLinkAnnotatedText(text: String, baseColor: Color, linkColor: Co
     }
 }
 
+private const val SENDER_NAME_LONG_PRESS_MS = 5_000L
+
 @Composable
 fun KidChatScreen(
     target: ChatTarget,
@@ -645,10 +679,16 @@ fun KidChatScreen(
     quickReplies: List<String>,
     isConnected: Boolean,
     maxPayloadBytes: Int = MeshCoreBleManager.MAX_TEXT_BYTES,
-    onSendMessage: (String) -> Unit
+    onSendMessage: (String) -> Unit,
+    onRetryMessage: (ChatMessage) -> Unit = {},
+    onSenderNameLongPress: (String) -> Unit = {}
 ) {
     var inputText by remember { mutableStateOf("") }
     val clipboardManager = LocalClipboardManager.current
+    val appContext = androidx.compose.ui.platform.LocalContext.current
+    var messageMenuMsg by remember { mutableStateOf<ChatMessage?>(null) }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val currentOnSenderNameLongPress by rememberUpdatedState(onSenderNameLongPress)
 
     var replyTargetMsg by remember { mutableStateOf<ChatMessage?>(null) }
     var replyDraftText by remember { mutableStateOf("") }
@@ -662,7 +702,7 @@ fun KidChatScreen(
     if (copiedLinkText != null) {
         AlertDialog(
             onDismissRequest = { copiedLinkText = null },
-            title = { Text("Link erkannt") },
+            title = { Text(tr("Link erkannt")) },
             text = {
                 Text(
                     text = copiedLinkText!!,
@@ -675,12 +715,12 @@ fun KidChatScreen(
                     clipboardManager.setText(AnnotatedString(copiedLinkText!!))
                     copiedLinkText = null
                 }) {
-                    Text("Link kopieren")
+                    Text(tr("Link kopieren"))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { copiedLinkText = null }) {
-                    Text("Schließen")
+                    Text(tr("Schließen"))
                 }
             }
         )
@@ -699,11 +739,11 @@ fun KidChatScreen(
         val currentReplyBytes = replyDraftText.toByteArray(Charsets.UTF_8).size
         AlertDialog(
             onDismissRequest = { replyTargetMsg = null },
-            title = { Text("Antwort an $displayAliasName") },
+            title = { Text(tr("Antwort an {0}", displayAliasName)) },
             text = {
                 Column {
                     Text(
-                        text = "Nachricht: ${targetMessage.text}",
+                        text = tr("Nachricht: {0}", targetMessage.text),
                         fontSize = 13.sp,
                         color = Color.DarkGray,
                         maxLines = 2
@@ -717,7 +757,7 @@ fun KidChatScreen(
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Antwort an $displayAliasName...") },
+                        placeholder = { Text(tr("Antwort an {0}...", displayAliasName)) },
                         supportingText = {
                             Text(
                                 text = "$currentReplyBytes / $maxReplyBodyBytes Bytes",
@@ -763,12 +803,54 @@ fun KidChatScreen(
                         }
                     }
                 ) {
-                    Text("Senden")
+                    Text(tr("Senden"))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { replyTargetMsg = null }) {
-                    Text("Abbrechen")
+                    Text(tr("Abbrechen"))
+                }
+            }
+        )
+    }
+
+    if (messageMenuMsg != null) {
+        val menuMsg = messageMenuMsg!!
+        val canReplyFromMenu = !menuMsg.isFromMe && target.type == ChatTargetType.CHANNEL
+        AlertDialog(
+            onDismissRequest = { messageMenuMsg = null },
+            title = { Text(tr("Nachricht")) },
+            text = {
+                Text(
+                    menuMsg.text,
+                    fontSize = 15.sp,
+                    maxLines = 8,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboardManager.setText(AnnotatedString(menuMsg.text))
+                    android.widget.Toast.makeText(appContext, tr("Text kopiert"), android.widget.Toast.LENGTH_SHORT).show()
+                    messageMenuMsg = null
+                }) {
+                    Text(tr("Kopieren"))
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (canReplyFromMenu) {
+                        TextButton(onClick = {
+                            replyTargetMsg = menuMsg
+                            replyDraftText = ""
+                            messageMenuMsg = null
+                        }) {
+                            Text(tr("Antworten"))
+                        }
+                    }
+                    TextButton(onClick = { messageMenuMsg = null }) {
+                        Text(tr("Schließen"))
+                    }
                 }
             }
         )
@@ -781,7 +863,7 @@ fun KidChatScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = if (channelScope.isNotEmpty()) "Scope / Region: $channelScope" else "Scope / Region: Standard (kein Scope gesetzt)",
+                    text = if (channelScope.isNotEmpty()) "Scope / Region: $channelScope" else tr("Scope / Region: Standard (kein Scope gesetzt)"),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color(0xFF0D47A1),
@@ -835,13 +917,13 @@ fun KidChatScreen(
                 val canReplyInGroup = !msg.isFromMe && target.type == ChatTargetType.CHANNEL
 
                 val statusLabel = when {
-                    msg.deliveryStatus == DeliveryStatus.GROUP_REPEATER_HEARD -> "Mesh aktiv"
-                    msg.deliveryStatus == DeliveryStatus.GROUP_WAITING_REPEATER -> "Sende / warte auf Repeater..."
-                    isGroupMsg -> "Gesendet (Gruppe)"
-                    msg.deliveryStatus == DeliveryStatus.DELIVERED -> "Zugestellt"
-                    msg.deliveryStatus == DeliveryStatus.ROOM_NOT_LOGGED_IN -> "Nicht gesendet – nicht am Roomserver angemeldet"
-                    msg.deliveryStatus == DeliveryStatus.FAILED -> "Keine Zustellbestätigung"
-                    else -> "Warte auf Zustellbestätigung..."
+                    msg.deliveryStatus == DeliveryStatus.GROUP_REPEATER_HEARD -> tr("Mesh aktiv")
+                    msg.deliveryStatus == DeliveryStatus.GROUP_WAITING_REPEATER -> tr("Sende / warte auf Repeater...")
+                    isGroupMsg -> tr("Gesendet (Gruppe)")
+                    msg.deliveryStatus == DeliveryStatus.DELIVERED -> tr("Zugestellt")
+                    msg.deliveryStatus == DeliveryStatus.ROOM_NOT_LOGGED_IN -> tr("Nicht gesendet – nicht am Roomserver angemeldet")
+                    msg.deliveryStatus == DeliveryStatus.FAILED -> tr("Keine Zustellbestätigung")
+                    else -> tr("Warte auf Zustellbestätigung...")
                 }
                 val statusColor = when {
                     msg.deliveryStatus == DeliveryStatus.GROUP_REPEATER_HEARD -> greenDeliveredColor
@@ -866,7 +948,7 @@ fun KidChatScreen(
                             border = BorderStroke(1.dp, Color(0xFFEF6C00))
                         ) {
                             Text(
-                                text = "Ungelesene Nachrichten",
+                                text = tr("Ungelesene Nachrichten"),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFFE65100),
@@ -882,12 +964,36 @@ fun KidChatScreen(
                 ) {
                     Column(horizontalAlignment = if (msg.isFromMe) Alignment.End else Alignment.Start) {
                         if (!msg.isFromMe && target.type == ChatTargetType.CHANNEL && !msg.senderName.isNullOrBlank()) {
+                            // Roher Chat-Name (ohne Alias), falls vorhanden – dieser wird für einen neuen Alias gebraucht
+                            val nameForAlias = (msg.rawSenderName ?: msg.senderName).orEmpty().trim()
                             Text(
                                 text = msg.senderName,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF1565C0),
-                                modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
+                                modifier = Modifier
+                                    .pointerInput(nameForAlias) {
+                                        awaitEachGesture {
+                                            awaitFirstDown(requireUnconsumed = false)
+                                            // Wird innerhalb von 5 s losgelassen (oder scrollt die Liste), passiert nichts
+                                            val releasedEarly = withTimeoutOrNull(SENDER_NAME_LONG_PRESS_MS) {
+                                                waitForUpOrCancellation()
+                                                true
+                                            }
+                                            if (releasedEarly == null && nameForAlias.isNotBlank()) {
+                                                haptic.performHapticFeedback(
+                                                    androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
+                                                )
+                                                clipboardManager.setText(AnnotatedString(nameForAlias))
+                                                android.widget.Toast.makeText(
+                                                    appContext, tr("Name kopiert"), android.widget.Toast.LENGTH_SHORT
+                                                ).show()
+                                                currentOnSenderNameLongPress(nameForAlias)
+                                                waitForUpOrCancellation()
+                                            }
+                                        }
+                                    }
+                                    .padding(start = 6.dp, bottom = 2.dp)
                             )
                         }
                         Surface(
@@ -906,10 +1012,8 @@ fun KidChatScreen(
                                         tryAwaitRelease()
                                     },
                                     onLongPress = {
-                                        if (canReplyInGroup) {
-                                            replyTargetMsg = msg
-                                            replyDraftText = ""
-                                        }
+                                        // Langer Druck: Menü mit „Kopieren“ (und „Antworten“ in Gruppen)
+                                        messageMenuMsg = msg
                                     }
                                 )
                             }
@@ -921,13 +1025,28 @@ fun KidChatScreen(
                             )
                         }
                         if (msg.isFromMe) {
-                            Text(
-                                text = statusLabel,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = statusColor,
-                                modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
-                            )
+                            val canRetry = target.type == ChatTargetType.CONTACT &&
+                                (msg.deliveryStatus == DeliveryStatus.FAILED ||
+                                    msg.deliveryStatus == DeliveryStatus.ROOM_NOT_LOGGED_IN)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = statusLabel,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = statusColor,
+                                    modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
+                                )
+                                if (canRetry) {
+                                    OutlinedButton(
+                                        onClick = { onRetryMessage(msg) },
+                                        enabled = isConnected,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) {
+                                        Text(tr("Wiederholen"), fontSize = 12.sp)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -955,7 +1074,7 @@ fun KidChatScreen(
                 value = inputText,
                 onValueChange = { if (it.toByteArray(Charsets.UTF_8).size <= maxPayloadBytes) inputText = it },
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Nachricht an ${target.title}...") },
+                placeholder = { Text(tr("Nachricht an {0}...", target.title)) },
                 shape = RoundedCornerShape(24.dp),
                 singleLine = true
             )
@@ -970,15 +1089,15 @@ fun KidChatScreen(
                 containerColor = if (isConnected) Color(0xFF2E7D32) else Color.Gray,
                 shape = CircleShape
             ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Senden", tint = Color.White)
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = tr("Senden"), tint = Color.White)
             }
         }
     }
 }
 
 @Composable
-fun ParentPinDialog(
-    pinManager: ParentPinManager,
+fun AdminPinDialog(
+    pinManager: AdminPinManager,
     onDismiss: () -> Unit,
     onUnlocked: () -> Unit
 ) {
@@ -1010,25 +1129,25 @@ fun ParentPinDialog(
         val rem = pinManager.remainingLockoutSeconds()
         if (rem > 0L) {
             lockoutSeconds = rem
-            errorMessage = "Zu viele Fehlversuche. Bitte in ${rem} Sek. erneut versuchen."
+            errorMessage = tr("Zu viele Fehlversuche. Bitte in {0} Sek. erneut versuchen.", rem)
             return
         }
         if (isFirstSetup) {
             if (!setupStepConfirm) {
-                if (!ParentPinManager.isValidPin(enteredPin)) {
-                    errorMessage = "Bitte zuerst eine eigene Eltern-PIN (4–12 Ziffern) festlegen."
+                if (!AdminPinManager.isValidPin(enteredPin)) {
+                    errorMessage = tr("Bitte zuerst eine eigene Admin-PIN (4–12 Ziffern) festlegen.")
                 } else {
                     confirmSetupPin = enteredPin
                     enteredPin = ""
                     setupStepConfirm = true
-                    errorMessage = "Bitte die neue Eltern-PIN zur Bestätigung erneut eingeben."
+                    errorMessage = tr("Bitte die neue Admin-PIN zur Bestätigung erneut eingeben.")
                 }
             } else {
                 if (enteredPin != confirmSetupPin) {
                     enteredPin = ""
                     confirmSetupPin = ""
                     setupStepConfirm = false
-                    errorMessage = "Die beiden PINs stimmen nicht überein. Bitte neu starten."
+                    errorMessage = tr("Die beiden PINs stimmen nicht überein. Bitte neu starten.")
                 } else {
                     val pinToSave = enteredPin
                     isProcessingPin = true
@@ -1038,7 +1157,7 @@ fun ParentPinDialog(
                         if (saved) {
                             onUnlocked()
                         } else {
-                            errorMessage = "PIN konnte nicht gespeichert werden."
+                            errorMessage = tr("PIN konnte nicht gespeichert werden.")
                         }
                     }
                 }
@@ -1057,9 +1176,9 @@ fun ParentPinDialog(
                 enteredPin = ""
                 lockoutSeconds = res.remainingLockoutSeconds
                 errorMessage = if (res.remainingLockoutSeconds > 0L) {
-                    "Zu viele Fehlversuche. Bitte in ${res.remainingLockoutSeconds} Sek. erneut versuchen."
+                    tr("Zu viele Fehlversuche. Bitte in {0} Sek. erneut versuchen.", res.remainingLockoutSeconds)
                 } else {
-                    "Falsche PIN! (Versuch ${res.failedAttempts})"
+                    tr("Falsche PIN! (Versuch {0})", res.failedAttempts)
                 }
             }
         }
@@ -1067,7 +1186,7 @@ fun ParentPinDialog(
 
     fun appendDigit(d: String) {
         if (lockoutSeconds > 0L || isProcessingPin) return
-        if (enteredPin.length < ParentPinManager.MAX_PIN_LENGTH) {
+        if (enteredPin.length < AdminPinManager.MAX_PIN_LENGTH) {
             enteredPin += d
             if (lockoutSeconds <= 0L) {
                 errorMessage = null
@@ -1079,7 +1198,7 @@ fun ParentPinDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = if (isFirstSetup) "Eltern-PIN festlegen" else "Elternbereich schützen",
+                text = if (isFirstSetup) tr("Admin-PIN festlegen") else tr("Admin-Bereich schützen"),
                 fontSize = 20.sp
             )
         },
@@ -1090,13 +1209,17 @@ fun ParentPinDialog(
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                if (!AppLanguage.isChosen) {
+                    LanguageChooser()
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
                 val promptText = when {
                     isFirstSetup && !setupStepConfirm ->
-                        "Noch keine Eltern-PIN gesetzt. Bitte eigene PIN (4–12 Ziffern) festlegen:"
+                        tr("Noch keine Admin-PIN gesetzt. Bitte eigene PIN (4–12 Ziffern) festlegen:")
                     isFirstSetup ->
-                        "Bitte gewählte Eltern-PIN wiederholen:"
+                        tr("Bitte gewählte Admin-PIN wiederholen:")
                     else ->
-                        "Bitte Admin-PIN eingeben:"
+                        tr("Bitte Admin-PIN eingeben:")
                 }
                 Text(
                     text = promptText,
@@ -1106,7 +1229,7 @@ fun ParentPinDialog(
                 if (isFirstSetup) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Hinweis: Den Elternbereich richtet beim ersten Öffnen ein, wer ihn zuerst öffnet – bitte direkt nach der Installation festlegen.",
+                        text = tr("Hinweis: Den Admin-Bereich richtet beim ersten Öffnen ein, wer ihn zuerst öffnet – bitte direkt nach der Installation festlegen."),
                         fontSize = 12.sp,
                         color = Color(0xFFE65100),
                         textAlign = TextAlign.Center
@@ -1154,7 +1277,7 @@ fun ParentPinDialog(
                     listOf("1", "2", "3"),
                     listOf("4", "5", "6"),
                     listOf("7", "8", "9"),
-                    listOf("Löschen", "0", "OK")
+                    listOf(tr("Löschen"), "0", "OK")
                 )
                 rows.forEach { r ->
                     Row(
@@ -1163,10 +1286,10 @@ fun ParentPinDialog(
                     ) {
                         r.forEach { label ->
                             OutlinedButton(
-                                enabled = lockoutSeconds <= 0L || label == "Löschen",
+                                enabled = lockoutSeconds <= 0L || label == tr("Löschen"),
                                 onClick = {
                                     when (label) {
-                                        "Löschen" -> {
+                                        tr("Löschen") -> {
                                             if (enteredPin.isNotEmpty()) {
                                                 enteredPin = enteredPin.dropLast(1)
                                             }
@@ -1191,23 +1314,24 @@ fun ParentPinDialog(
                 enabled = lockoutSeconds <= 0L,
                 onClick = { submitPin() }
             ) {
-                Text(if (isFirstSetup) (if (setupStepConfirm) "Speichern" else "Weiter") else "Entsperren")
+                Text(if (isFirstSetup) (if (setupStepConfirm) tr("Speichern") else tr("Weiter")) else tr("Entsperren"))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Abbrechen")
+                Text(tr("Abbrechen"))
             }
         }
     )
 }
 
 @Composable
-fun ParentSettingsScreen(
+fun AdminSettingsScreen(
     bleManager: MeshCoreBleManager,
-    pinManager: ParentPinManager,
+    pinManager: AdminPinManager,
     checkBlePermissionsGranted: () -> Boolean,
     requestBlePermissions: (Array<String>) -> Unit,
+    prefillAliasName: String? = null,
     onBack: () -> Unit
 ) {
     val devices by bleManager.discoveredDevices.collectAsState()
@@ -1216,7 +1340,7 @@ fun ParentSettingsScreen(
     val connectionState by bleManager.connectionState.collectAsState()
 
     val manualGroupAliases by bleManager.manualGroupAliases.collectAsState()
-    var manualChatName by remember { mutableStateOf("") }
+    var manualChatName by remember { mutableStateOf(prefillAliasName.orEmpty().take(48)) }
     var manualAliasName by remember { mutableStateOf("") }
     val deviceNodeName by bleManager.deviceNodeName.collectAsState()
     var kidName by remember { mutableStateOf(deviceNodeName) }
@@ -1233,7 +1357,16 @@ fun ParentSettingsScreen(
     var pinErrorPopupMessage by remember { mutableStateOf<String?>(null) }
     var scopePopupChannel by remember { mutableStateOf<MeshChannel?>(null) }
 
-    var infoBanner by remember { mutableStateOf<String?>(null) }
+    var infoBanner by remember {
+        mutableStateOf<String?>(
+            if (!prefillAliasName.isNullOrBlank()) {
+                tr("Name kopiert. Unten bei „Zusätzliche Alias-Namen“ den gewünschten Alias eintragen.")
+            } else {
+                null
+            }
+        )
+    }
+    val adminListState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     val roomLogin by bleManager.roomLogin.collectAsState()
     var roomPwContact by remember { mutableStateOf<MeshContact?>(null) }
@@ -1256,20 +1389,20 @@ fun ParentSettingsScreen(
                 roomPwInput = ""
                 roomPwVisible = false
             },
-            title = { Text("Roomserver freischalten") },
+            title = { Text(tr("Roomserver freischalten")) },
             text = {
                 Column {
                     Text(
-                        "Passwort für „${roomContact.displayName}“. " +
-                            "Vorbelegt ist das übliche Gastpasswort „${MeshCoreBleManager.DEFAULT_ROOM_GUEST_PASSWORD}“. " +
-                            "Bei Bedarf ändern; leer = ohne Passwort.",
+                        tr("Passwort für „{0}“. ", roomContact.displayName) +
+                            tr("Vorbelegt ist das übliche Gastpasswort „{0}“. ", MeshCoreBleManager.DEFAULT_ROOM_GUEST_PASSWORD) +
+                            tr("Bei Bedarf ändern; leer = ohne Passwort."),
                         fontSize = 13.sp
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
                         value = roomPwInput,
                         onValueChange = { roomPwInput = it.take(15) },
-                        label = { Text("Passwort (max. 15 Zeichen)") },
+                        label = { Text(tr("Passwort (max. 15 Zeichen)")) },
                         singleLine = true,
                         visualTransformation = if (roomPwVisible) {
                             androidx.compose.ui.text.input.VisualTransformation.None
@@ -1279,17 +1412,17 @@ fun ParentSettingsScreen(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
                     )
                     TextButton(onClick = { roomPwVisible = !roomPwVisible }) {
-                        Text(if (roomPwVisible) "Verbergen" else "Anzeigen")
+                        Text(if (roomPwVisible) tr("Verbergen") else tr("Anzeigen"))
                     }
                     if (bleManager.hasRoomPassword(roomContact.pubKeyPrefixHex)) {
                         TextButton(onClick = {
                             bleManager.removeRoomPassword(roomContact.pubKeyPrefixHex)
-                            infoBanner = "Roomserver-Passwort gelöscht. Ohne Passwort ist keine Anmeldung möglich."
+                            infoBanner = tr("Roomserver-Passwort gelöscht. Ohne Passwort ist keine Anmeldung möglich.")
                             roomPwContact = null
                             roomPwInput = ""
                             roomPwVisible = false
                         }) {
-                            Text("Gespeichertes Passwort löschen", color = Color(0xFFC62828))
+                            Text(tr("Gespeichertes Passwort löschen"), color = Color(0xFFC62828))
                         }
                     }
                 }
@@ -1298,15 +1431,15 @@ fun ParentSettingsScreen(
                 Button(onClick = {
                     val ok = bleManager.enableRoomContact(roomContact.pubKeyPrefixHex, roomPwInput)
                     infoBanner = if (ok) {
-                        "Roomserver freigegeben, Anmeldung läuft …"
+                        tr("Roomserver freigegeben, Anmeldung läuft …")
                     } else {
-                        "Passwort konnte nicht sicher gespeichert werden."
+                        tr("Passwort konnte nicht sicher gespeichert werden.")
                     }
                     roomPwContact = null
                     roomPwInput = ""
                     roomPwVisible = false
                 }) {
-                    Text("Freischalten & anmelden")
+                    Text(tr("Freischalten & anmelden"))
                 }
             },
             dismissButton = {
@@ -1315,7 +1448,7 @@ fun ParentSettingsScreen(
                     roomPwInput = ""
                     roomPwVisible = false
                 }) {
-                    Text("Abbrechen")
+                    Text(tr("Abbrechen"))
                 }
             }
         )
@@ -1324,7 +1457,7 @@ fun ParentSettingsScreen(
     if (pinErrorPopupMessage != null) {
         AlertDialog(
             onDismissRequest = { pinErrorPopupMessage = null },
-            title = { Text("Admin-PIN ungültig") },
+            title = { Text(tr("Admin-PIN ungültig")) },
             text = { Text(pinErrorPopupMessage!!) },
             confirmButton = {
                 Button(onClick = { pinErrorPopupMessage = null }) {
@@ -1357,7 +1490,7 @@ fun ParentSettingsScreen(
             onDismissRequest = { scopePopupChannel = null },
             title = {
                 Text(
-                    text = "Kanal ${targetCh.index} freigegeben",
+                    text = tr("Kanal {0} freigegeben", targetCh.index),
                     fontWeight = FontWeight.Bold
                 )
             },
@@ -1386,7 +1519,7 @@ fun ParentSettingsScreen(
                                 )
                             }
                             Text(
-                                text = "Region / Scope für ${targetCh.displayName}",
+                                text = tr("Region / Scope für {0}", targetCh.displayName),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFFE65100)
@@ -1421,7 +1554,7 @@ fun ParentSettingsScreen(
                                     focusedBorderColor = Color(0xFFEF6C00),
                                     unfocusedBorderColor = Color(0xFFFF9800)
                                 ),
-                                placeholder = { Text("Scope eintippen oder wählen (z. B. de-nw, ruhrgebiet)") },
+                                placeholder = { Text(tr("Scope eintippen oder wählen (z. B. de-nw, ruhrgebiet)")) },
                                 singleLine = true
                             )
                             ExposedDropdownMenu(
@@ -1448,26 +1581,36 @@ fun ParentSettingsScreen(
                 Button(onClick = {
                     bleManager.setChannelRegionScope(targetCh.index, popupScopeField)
                     infoBanner = if (popupScopeField.isNotBlank()) {
-                        "Scope '${popupScopeField.trim()}' für Kanal ${targetCh.index} gespeichert."
+                        tr("Scope '{0}' für Kanal {1} gespeichert.", popupScopeField.trim(), targetCh.index)
                     } else {
-                        "Kanal ${targetCh.index} ohne Scope freigegeben."
+                        tr("Kanal {0} ohne Scope freigegeben.", targetCh.index)
                     }
                     scopePopupChannel = null
                 }) {
-                    Text("Speichern")
+                    Text(tr("Speichern"))
                 }
             },
             dismissButton = {
                 TextButton(onClick = {
                     bleManager.setChannelRegionScope(targetCh.index, "")
                     bleManager.applyChannelFloodScope("")
-                    infoBanner = "Kanal ${targetCh.index} auf Standard (ohne Scope) zurückgesetzt."
+                    infoBanner = tr("Kanal {0} auf Standard (ohne Scope) zurückgesetzt.", targetCh.index)
                     scopePopupChannel = null
                 }) {
-                    Text("Ohne Scope")
+                    Text(tr("Ohne Scope"))
                 }
             }
         )
+    }
+
+    // Kam der Admin über einen 5 s gehaltenen Chat-Namen hierher: zum Alias-Formular scrollen
+    LaunchedEffect(prefillAliasName) {
+        if (!prefillAliasName.isNullOrBlank()) {
+            delay(300)
+            // Reihenfolge: [Hinweis] + Verbindung + Geräteliste + Kontakte-Überschrift + Kontakte-Karte → Alias-Formular
+            val formIndex = (if (infoBanner != null) 1 else 0) + 1 + devices.size + 2
+            adminListState.animateScrollToItem(formIndex)
+        }
     }
 
     Scaffold(
@@ -1475,7 +1618,7 @@ fun ParentSettingsScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("Admin-Einstellungen")
+                        Text(tr("Admin-Einstellungen"))
                         Text(
                             text = "MeshKidsChat v${MeshCoreBleManager.APP_VERSION}",
                             fontSize = 12.sp,
@@ -1485,14 +1628,15 @@ fun ParentSettingsScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Zurück"))
                     }
                 }
             )
         }
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            state = adminListState,
+            modifier = Modifier.fillMaxSize().padding(padding).padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             if (infoBanner != null) {
@@ -1519,14 +1663,14 @@ fun ParentSettingsScreen(
                 var wifiHostInput by remember(savedWifiHost) { mutableStateOf(savedWifiHost) }
                 var wifiPortInput by remember(savedWifiPort) { mutableStateOf(savedWifiPort.toString()) }
 
-                Text("1. MeshCore Funkgerät koppeln ($connectionState)", fontWeight = FontWeight.Bold)
+                Text(tr("1. MeshCore Funkgerät koppeln ({0})", connectionState), fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = activeConnMode == "BLE",
                         onClick = {
                             bleManager.setConnectionMode("BLE", connectNow = true)
-                            infoBanner = "Verbindungsart: BLE"
+                            infoBanner = tr("Verbindungsart: BLE")
                         },
                         label = { Text("BLE") }
                     )
@@ -1538,9 +1682,9 @@ fun ParentSettingsScreen(
                                 val parsedPort = wifiPortInput.trim().toIntOrNull() ?: MeshCoreBleManager.DEFAULT_WIFI_PORT
                                 bleManager.updateWifiEndpoint(wifiHostInput, parsedPort, connectNow = true)
                             }
-                            infoBanner = "Verbindungsart: WLAN (TCP)"
+                            infoBanner = tr("Verbindungsart: WLAN (TCP)")
                         },
-                        label = { Text("WLAN (TCP)") }
+                        label = { Text(tr("WLAN (TCP)")) }
                     )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1550,13 +1694,13 @@ fun ParentSettingsScreen(
                         value = wifiHostInput,
                         onValueChange = { wifiHostInput = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Lokale IP-Adresse oder Hostname") },
-                        placeholder = { Text("z. B. 192.168.178.50 oder meshcore.local") },
+                        label = { Text(tr("Lokale IP-Adresse oder Hostname")) },
+                        placeholder = { Text(tr("z. B. 192.168.178.50 oder meshcore.local")) },
                         singleLine = true
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Sicherheitshinweis: Bitte nur im lokalen Heimnetz verwenden und Port 5000 nicht per Portweiterleitung öffnen (keine Verschlüsselung/Anmeldung). Für unterwegs ein VPN (z. B. WireGuard oder Tailscale) nutzen.",
+                        text = tr("Sicherheitshinweis: Bitte nur im lokalen Heimnetz verwenden und Port 5000 nicht per Portweiterleitung öffnen (keine Verschlüsselung/Anmeldung). Für unterwegs ein VPN (z. B. WireGuard oder Tailscale) nutzen."),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1580,20 +1724,20 @@ fun ParentSettingsScreen(
                             onClick = {
                                 val parsedPort = wifiPortInput.trim().toIntOrNull()
                                 if (parsedPort == null || parsedPort !in 1..65535) {
-                                    infoBanner = "Bitte einen gültigen Port (1–65535, Standard 5000) eingeben."
+                                    infoBanner = tr("Bitte einen gültigen Port (1–65535, Standard 5000) eingeben.")
                                 } else if (wifiHostInput.isBlank()) {
-                                    infoBanner = "Bitte eine lokale IP-Adresse oder einen Hostnamen eingeben."
+                                    infoBanner = tr("Bitte eine lokale IP-Adresse oder einen Hostnamen eingeben.")
                                 } else {
                                     bleManager.updateWifiEndpoint(wifiHostInput, parsedPort, connectNow = true)
-                                    infoBanner = "WLAN-Ziel gespeichert und Verbindung gestartet."
+                                    infoBanner = tr("WLAN-Ziel gespeichert und Verbindung gestartet.")
                                 }
                             }
                         ) {
-                            Text("Verbinden")
+                            Text(tr("Verbinden"))
                         }
                         OutlinedButton(onClick = {
                             bleManager.sendAdvertNow()
-                            infoBanner = "Gerätesignal (Advert) gesendet."
+                            infoBanner = tr("Gerätesignal (Advert) gesendet.")
                         }) {
                             Text("Advert")
                         }
@@ -1601,9 +1745,9 @@ fun ParentSettingsScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     OutlinedButton(onClick = {
                         bleManager.disconnect()
-                        infoBanner = "Verbindung getrennt und Hintergrunddienst beendet."
+                        infoBanner = tr("Verbindung getrennt und Hintergrunddienst beendet.")
                     }) {
-                        Text("Trennen")
+                        Text(tr("Trennen"))
                     }
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1614,32 +1758,32 @@ fun ParentSettingsScreen(
                                 } else {
                                     arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
                                 }
-                                infoBanner = "Bitte Bluetooth-Berechtigungen erteilen..."
+                                infoBanner = tr("Bitte Bluetooth-Berechtigungen erteilen...")
                                 requestBlePermissions(perms)
                             } else {
                                 val started = bleManager.startScan()
                                 infoBanner = if (started) {
-                                    "BLE-Suche läuft (8 Sek.)..."
+                                    tr("BLE-Suche läuft (8 Sek.)...")
                                 } else {
                                     bleManager.connectionState.value
                                 }
                             }
                         }) {
-                            Text("BLE suchen")
+                            Text(tr("BLE suchen"))
                         }
                         OutlinedButton(onClick = {
                             bleManager.sendAdvertNow()
-                            infoBanner = "Gerätesignal (Advert) gesendet."
+                            infoBanner = tr("Gerätesignal (Advert) gesendet.")
                         }) {
-                            Text("Advert senden")
+                            Text(tr("Advert senden"))
                         }
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     OutlinedButton(onClick = {
                         bleManager.disconnect()
-                        infoBanner = "Verbindung getrennt und Hintergrunddienst beendet."
+                        infoBanner = tr("Verbindung getrennt und Hintergrunddienst beendet.")
                     }) {
-                        Text("Trennen")
+                        Text(tr("Trennen"))
                     }
                 }
             }
@@ -1656,10 +1800,10 @@ fun ParentSettingsScreen(
             item {
                 HorizontalDivider()
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("2. Kontakte & Alias-Namen (z. B. Mama, Papa)", fontWeight = FontWeight.Bold)
+                Text(tr("2. Kontakte & Alias-Namen (z. B. Mama, Papa)"), fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
                 OutlinedButton(onClick = { bleManager.syncContacts() }) {
-                    Text("Kontakte vom Funkgerät laden")
+                    Text(tr("Kontakte vom Funkgerät laden"))
                 }
             }
 
@@ -1709,7 +1853,7 @@ fun ParentSettingsScreen(
                                 contactPage = 0
                             },
                             modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("Kontakte filtern (Name oder Hex)...") },
+                            placeholder = { Text(tr("Kontakte filtern (Name oder Hex)...")) },
                             singleLine = true
                         )
                         Spacer(modifier = Modifier.height(8.dp))
@@ -1723,10 +1867,10 @@ fun ParentSettingsScreen(
                                 enabled = safePage > 0,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Text("◀ Zurück", maxLines = 1, softWrap = false, fontSize = 12.sp)
+                                Text(tr("◀ Zurück"), maxLines = 1, softWrap = false, fontSize = 12.sp)
                             }
                             Text(
-                                text = "Seite ${safePage + 1} / $totalPages (${sortedContacts.size} Kontakte)",
+                                text = tr("Seite {0} / {1} ({2} Kontakte)", safePage + 1, totalPages, sortedContacts.size),
                                 modifier = Modifier.weight(1f),
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                 fontSize = 12.sp,
@@ -1738,14 +1882,14 @@ fun ParentSettingsScreen(
                                 enabled = safePage < totalPages - 1,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Text("Weiter ▶", maxLines = 1, softWrap = false, fontSize = 12.sp)
+                                Text(tr("Weiter ▶"), maxLines = 1, softWrap = false, fontSize = 12.sp)
                             }
                         }
 
                         if (pageContacts.isEmpty()) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Keine Kontakte gefunden.",
+                                text = tr("Keine Kontakte gefunden."),
                                 fontSize = 13.sp,
                                 color = Color.Gray
                             )
@@ -1762,7 +1906,7 @@ fun ParentSettingsScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            val typeTag = if (contact.nodeType == 3) " • Roomserver" else ""
+                                            val typeTag = if (contact.nodeType == 3) tr(" • Roomserver") else ""
                                             Text(text = contact.displayName, fontWeight = FontWeight.SemiBold)
                                             Text(
                                                 text = "${contact.originalName} (${contact.pubKeyPrefixHex})$typeTag",
@@ -1796,7 +1940,7 @@ fun ParentSettingsScreen(
                                             TextButton(onClick = {
                                                 openRoomPasswordDialog(contact)
                                             }) {
-                                                Text("Passwort / Anmelden", fontSize = 12.sp)
+                                                Text(tr("Passwort / Anmelden"), fontSize = 12.sp)
                                             }
                                         }
                                     }
@@ -1810,11 +1954,11 @@ fun ParentSettingsScreen(
                                                 val nowFocused = focusState.isFocused
                                                 if (aliasFocused && !nowFocused && aliasField != contact.aliasName) {
                                                     bleManager.setContactAlias(contact.pubKeyPrefixHex, aliasField)
-                                                    infoBanner = "Alias für Kontakt gespeichert."
+                                                    infoBanner = tr("Alias für Kontakt gespeichert.")
                                                 }
                                                 aliasFocused = nowFocused
                                             },
-                                        placeholder = { Text("Alias (z. B. Mama) – wird beim Verlassen gespeichert") },
+                                        placeholder = { Text(tr("Alias (z. B. Mama) – wird beim Verlassen gespeichert")) },
                                         singleLine = true
                                     )
                                 }
@@ -1833,10 +1977,10 @@ fun ParentSettingsScreen(
                                     enabled = safePage > 0,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
-                                    Text("◀ Zurück", maxLines = 1, softWrap = false, fontSize = 12.sp)
+                                    Text(tr("◀ Zurück"), maxLines = 1, softWrap = false, fontSize = 12.sp)
                                 }
                                 Text(
-                                    text = "Seite ${safePage + 1} / $totalPages",
+                                    text = tr("Seite {0} / {1}", safePage + 1, totalPages),
                                     modifier = Modifier.weight(1f),
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                     fontSize = 12.sp,
@@ -1848,7 +1992,7 @@ fun ParentSettingsScreen(
                                     enabled = safePage < totalPages - 1,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
-                                    Text("Weiter ▶", maxLines = 1, softWrap = false, fontSize = 12.sp)
+                                    Text(tr("Weiter ▶"), maxLines = 1, softWrap = false, fontSize = 12.sp)
                                 }
                             }
                         }
@@ -1858,14 +2002,14 @@ fun ParentSettingsScreen(
 
             item {
                 Spacer(modifier = Modifier.height(10.dp))
-                Text("Zusätzliche Alias-Namen nur für Gruppenchats (ohne Geräte-Kontakt)", fontWeight = FontWeight.SemiBold)
-                Text("Falls ein Absender aus dem Chat nicht in der Geräte-Kontaktliste steht, hier Namen aus dem Chat und Alias eintragen.", fontSize = 12.sp, color = Color.Gray)
+                Text(tr("Zusätzliche Alias-Namen nur für Gruppenchats (ohne Geräte-Kontakt)"), fontWeight = FontWeight.SemiBold)
+                Text(tr("Falls ein Absender aus dem Chat nicht in der Geräte-Kontaktliste steht, hier Namen aus dem Chat und Alias eintragen."), fontSize = 12.sp, color = Color.Gray)
                 Spacer(modifier = Modifier.height(6.dp))
                 OutlinedTextField(
                     value = manualChatName,
                     onValueChange = { if (it.length <= 48) manualChatName = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Name aus dem Chat (z. B. NW-E-4711)") },
+                    placeholder = { Text(tr("Name aus dem Chat (z. B. NW-E-4711)")) },
                     singleLine = true
                 )
                 Spacer(modifier = Modifier.height(6.dp))
@@ -1874,19 +2018,19 @@ fun ParentSettingsScreen(
                         value = manualAliasName,
                         onValueChange = { if (it.length <= 24) manualAliasName = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("Gewünschter Alias (z. B. Dieter)") },
+                        placeholder = { Text(tr("Gewünschter Alias (z. B. Dieter)")) },
                         singleLine = true
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(onClick = {
                         if (manualChatName.isNotBlank() && manualAliasName.isNotBlank()) {
                             bleManager.addOrUpdateManualGroupAlias(manualChatName, manualAliasName)
-                            infoBanner = "Gruppen-Alias '${manualAliasName.trim()}' für '${manualChatName.trim()}' gespeichert."
+                            infoBanner = tr("Gruppen-Alias '{0}' für '{1}' gespeichert.", manualAliasName.trim(), manualChatName.trim())
                             manualChatName = ""
                             manualAliasName = ""
                         }
                     }) {
-                        Text("Hinzufügen")
+                        Text(tr("Hinzufügen"))
                     }
                 }
             }
@@ -1899,13 +2043,13 @@ fun ParentSettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(text = entry.value, fontWeight = FontWeight.SemiBold)
-                        Text(text = "Chat-Name: ${entry.key}", fontSize = 12.sp, color = Color.Gray)
+                        Text(text = tr("Chat-Name: {0}", entry.key), fontSize = 12.sp, color = Color.Gray)
                     }
                     TextButton(onClick = {
                         bleManager.removeManualGroupAlias(entry.key)
-                        infoBanner = "Gruppen-Alias für '${entry.key}' entfernt."
+                        infoBanner = tr("Gruppen-Alias für '{0}' entfernt.", entry.key)
                     }) {
-                        Text("Löschen")
+                        Text(tr("Löschen"))
                     }
                 }
             }
@@ -1913,19 +2057,19 @@ fun ParentSettingsScreen(
             item {
                 HorizontalDivider()
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("3. Gruppenchat / Kanäle aus Gerät übernehmen", fontWeight = FontWeight.Bold)
-                Text("Kanäle werden nur aus dem Funkgerät ausgelesen und nicht neu angelegt oder überschrieben. Du kannst hier einen Alias vergeben und den Chat freigeben.", fontSize = 13.sp, color = Color.Gray)
+                Text(tr("3. Gruppenchat / Kanäle aus Gerät übernehmen"), fontWeight = FontWeight.Bold)
+                Text(tr("Kanäle werden nur aus dem Funkgerät ausgelesen und nicht neu angelegt oder überschrieben. Du kannst hier einen Alias vergeben und den Chat freigeben."), fontSize = 13.sp, color = Color.Gray)
                 Spacer(modifier = Modifier.height(8.dp))
                 Button(onClick = {
                     bleManager.syncChannelsFromDevice()
-                    infoBanner = "Kanäle werden aus dem Funkgerät geladen..."
+                    infoBanner = tr("Kanäle werden aus dem Funkgerät geladen...")
                 }) {
-                    Text("Kanäle aus Gerät laden")
+                    Text(tr("Kanäle aus Gerät laden"))
                 }
                 if (channels.isEmpty()) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Noch keine Kanäle vom Gerät übernommen. Bitte mit Funkgerät verbinden und auf 'Kanäle aus Gerät laden' tippen.",
+                        text = tr("Noch keine Kanäle vom Gerät übernommen. Bitte mit Funkgerät verbinden und auf 'Kanäle aus Gerät laden' tippen."),
                         fontSize = 13.sp,
                         color = Color.Gray
                     )
@@ -1978,7 +2122,7 @@ fun ParentSettingsScreen(
                                 channelPage = 0
                             },
                             modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("Kanäle filtern (Name, Scope oder Nr.)...") },
+                            placeholder = { Text(tr("Kanäle filtern (Name, Scope oder Nr.)...")) },
                             singleLine = true
                         )
                         Spacer(modifier = Modifier.height(8.dp))
@@ -1992,10 +2136,10 @@ fun ParentSettingsScreen(
                                 enabled = safeChannelPage > 0,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Text("◀ Zurück", maxLines = 1, softWrap = false, fontSize = 12.sp)
+                                Text(tr("◀ Zurück"), maxLines = 1, softWrap = false, fontSize = 12.sp)
                             }
                             Text(
-                                text = "Seite ${safeChannelPage + 1} / $totalChannelPages (${sortedChannels.size} Kanäle)",
+                                text = tr("Seite {0} / {1} ({2} Kanäle)", safeChannelPage + 1, totalChannelPages, sortedChannels.size),
                                 modifier = Modifier.weight(1f),
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                 fontSize = 12.sp,
@@ -2007,14 +2151,14 @@ fun ParentSettingsScreen(
                                 enabled = safeChannelPage < totalChannelPages - 1,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Text("Weiter ▶", maxLines = 1, softWrap = false, fontSize = 12.sp)
+                                Text(tr("Weiter ▶"), maxLines = 1, softWrap = false, fontSize = 12.sp)
                             }
                         }
 
                         if (pageChannels.isEmpty()) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Keine Kanäle gefunden.",
+                                text = tr("Keine Kanäle gefunden."),
                                 fontSize = 13.sp,
                                 color = Color.Gray
                             )
@@ -2034,14 +2178,14 @@ fun ParentSettingsScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(text = "Kanal ${channel.index}: ${channel.displayName}", fontWeight = FontWeight.Bold)
+                                            Text(text = tr("Kanal {0}: {1}", channel.index, channel.displayName), fontWeight = FontWeight.Bold)
                                             Text(
-                                                text = "Gerätekanal: ${channel.originalName} • ${if (channel.isEncryptedPskSet) "PSK im Gerät" else "Offen / kein PSK"}",
+                                                text = tr("Gerätekanal: {0} • {1}", channel.originalName, if (channel.isEncryptedPskSet) tr("PSK im Gerät") else tr("Offen / kein PSK")),
                                                 fontSize = 12.sp,
                                                 color = Color.Gray
                                             )
                                             Text(
-                                                text = "Scope / Region: ${channel.regionScope.ifBlank { "Standard" }}",
+                                                text = "Scope / Region: ${channel.regionScope.ifBlank { tr("Standard") }}",
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = Color(0xFF1565C0)
@@ -2068,11 +2212,11 @@ fun ParentSettingsScreen(
                                                 val nowFocused = focusState.isFocused
                                                 if (chAliasFocused && !nowFocused && aliasField != channel.aliasName) {
                                                     bleManager.setChannelAlias(channel.index, aliasField)
-                                                    infoBanner = "Alias für Kanal ${channel.index} gespeichert."
+                                                    infoBanner = tr("Alias für Kanal {0} gespeichert.", channel.index)
                                                 }
                                                 chAliasFocused = nowFocused
                                             },
-                                        placeholder = { Text("Alias (z. B. Familie) – wird beim Verlassen gespeichert") },
+                                        placeholder = { Text(tr("Alias (z. B. Familie) – wird beim Verlassen gespeichert")) },
                                         singleLine = true
                                     )
                                     Spacer(modifier = Modifier.height(8.dp))
@@ -2117,7 +2261,7 @@ fun ParentSettingsScreen(
                                                     )
                                                 }
                                                 Text(
-                                                    text = "Region / Scope für Kanal ${channel.index}",
+                                                    text = tr("Region / Scope für Kanal {0}", channel.index),
                                                     fontSize = 13.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = Color(0xFFE65100)
@@ -2149,7 +2293,7 @@ fun ParentSettingsScreen(
                                                                 scopeMenuExpanded = false
                                                                 if (scopeField != channel.regionScope) {
                                                                     bleManager.setChannelRegionScope(channel.index, scopeField)
-                                                                    infoBanner = "Scope für Kanal ${channel.index} gespeichert."
+                                                                    infoBanner = tr("Scope für Kanal {0} gespeichert.", channel.index)
                                                                 }
                                                             }
                                                             scopeFocused = nowFocused
@@ -2160,7 +2304,7 @@ fun ParentSettingsScreen(
                                                         focusedBorderColor = Color(0xFFEF6C00),
                                                         unfocusedBorderColor = Color(0xFFFF9800)
                                                     ),
-                                                    placeholder = { Text("Scope eintippen oder wählen (z. B. de-nw, ruhrgebiet)") },
+                                                    placeholder = { Text(tr("Scope eintippen oder wählen (z. B. de-nw, ruhrgebiet)")) },
                                                     singleLine = true
                                                 )
                                                 ExposedDropdownMenu(
@@ -2176,7 +2320,7 @@ fun ParentSettingsScreen(
                                                                 scopeField = candidateScope
                                                                 scopeMenuExpanded = false
                                                                 bleManager.setChannelRegionScope(channel.index, candidateScope)
-                                                                infoBanner = "Scope '$candidateScope' für Kanal ${channel.index} gespeichert."
+                                                                infoBanner = tr("Scope '{0}' für Kanal {1} gespeichert.", candidateScope, channel.index)
                                                             }
                                                         )
                                                     }
@@ -2200,10 +2344,10 @@ fun ParentSettingsScreen(
                                     enabled = safeChannelPage > 0,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
-                                    Text("◀ Zurück", maxLines = 1, softWrap = false, fontSize = 12.sp)
+                                    Text(tr("◀ Zurück"), maxLines = 1, softWrap = false, fontSize = 12.sp)
                                 }
                                 Text(
-                                    text = "Seite ${safeChannelPage + 1} / $totalChannelPages",
+                                    text = tr("Seite {0} / {1}", safeChannelPage + 1, totalChannelPages),
                                     modifier = Modifier.weight(1f),
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                     fontSize = 12.sp,
@@ -2215,7 +2359,7 @@ fun ParentSettingsScreen(
                                     enabled = safeChannelPage < totalChannelPages - 1,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
-                                    Text("Weiter ▶", maxLines = 1, softWrap = false, fontSize = 12.sp)
+                                    Text(tr("Weiter ▶"), maxLines = 1, softWrap = false, fontSize = 12.sp)
                                 }
                             }
                         }
@@ -2226,12 +2370,12 @@ fun ParentSettingsScreen(
             item {
                 HorizontalDivider()
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("4. Anzeigename des Kindes im Mesh", fontWeight = FontWeight.Bold)
+                Text(tr("4. Anzeigename des Kindes im Mesh"), fontWeight = FontWeight.Bold)
                 Text(
                     text = if (deviceNodeName.isNotBlank()) {
-                        "Aktueller Node-Name im Gerät: $deviceNodeName"
+                        tr("Aktueller Node-Name im Gerät: {0}", deviceNodeName)
                     } else {
-                        "Aktueller Node-Name im Gerät: wird bei Verbindung ausgelesen..."
+                        tr("Aktueller Node-Name im Gerät: wird bei Verbindung ausgelesen...")
                     },
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2245,7 +2389,7 @@ fun ParentSettingsScreen(
                             userEditedKidName = true
                         },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("z. B. Leo") },
+                        placeholder = { Text(tr("z. B. Leo")) },
                         singleLine = true
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -2253,10 +2397,10 @@ fun ParentSettingsScreen(
                         if (kidName.isNotBlank()) {
                             bleManager.setKidNodeName(kidName)
                             userEditedKidName = false
-                            infoBanner = "Gerätename '$kidName' gesetzt."
+                            infoBanner = tr("Gerätename '{0}' gesetzt.", kidName)
                         }
                     }) {
-                        Text("Speichern")
+                        Text(tr("Speichern"))
                     }
                 }
             }
@@ -2264,29 +2408,29 @@ fun ParentSettingsScreen(
             item {
                 HorizontalDivider()
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("5. Admin-PIN ändern", fontWeight = FontWeight.Bold)
+                Text(tr("5. Admin-PIN ändern"), fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(6.dp))
                 OutlinedTextField(
                     value = newPin,
                     onValueChange = { raw ->
-                        newPin = raw.filter { it in '0'..'9' }.take(ParentPinManager.MAX_PIN_LENGTH)
+                        newPin = raw.filter { it in '0'..'9' }.take(AdminPinManager.MAX_PIN_LENGTH)
                     },
                     modifier = Modifier.fillMaxWidth(),
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    label = { Text("Neue PIN (4–12 Ziffern)") },
+                    label = { Text(tr("Neue PIN (4–12 Ziffern)")) },
                     singleLine = true
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 OutlinedTextField(
                     value = confirmNewPin,
                     onValueChange = { raw ->
-                        confirmNewPin = raw.filter { it in '0'..'9' }.take(ParentPinManager.MAX_PIN_LENGTH)
+                        confirmNewPin = raw.filter { it in '0'..'9' }.take(AdminPinManager.MAX_PIN_LENGTH)
                     },
                     modifier = Modifier.fillMaxWidth(),
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    label = { Text("Neue PIN wiederholen") },
+                    label = { Text(tr("Neue PIN wiederholen")) },
                     singleLine = true
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -2296,11 +2440,11 @@ fun ParentSettingsScreen(
                     enabled = !isSavingNewPin,
                     onClick = {
                         when {
-                            !ParentPinManager.isValidPin(newPin) -> {
-                                pinErrorPopupMessage = "Die Admin-PIN muss aus 4 bis 12 Ziffern (0–9) bestehen."
+                            !AdminPinManager.isValidPin(newPin) -> {
+                                pinErrorPopupMessage = tr("Die Admin-PIN muss aus 4 bis 12 Ziffern (0–9) bestehen.")
                             }
                             newPin != confirmNewPin -> {
-                                pinErrorPopupMessage = "Die beiden eingegebenen PINs stimmen nicht überein. Bitte beide Felder identisch ausfüllen."
+                                pinErrorPopupMessage = tr("Die beiden eingegebenen PINs stimmen nicht überein. Bitte beide Felder identisch ausfüllen.")
                             }
                             else -> {
                                 val pinCandidate = newPin
@@ -2312,9 +2456,9 @@ fun ParentSettingsScreen(
                                         newPin = ""
                                         confirmNewPin = ""
                                         pinErrorPopupMessage = null
-                                        infoBanner = "Admin-PIN wurde geändert."
+                                        infoBanner = tr("Admin-PIN wurde geändert.")
                                     } else {
-                                        pinErrorPopupMessage = "Die Admin-PIN konnte nicht gespeichert werden."
+                                        pinErrorPopupMessage = tr("Die Admin-PIN konnte nicht gespeichert werden.")
                                     }
                                 }
                             }
@@ -2322,7 +2466,7 @@ fun ParentSettingsScreen(
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("PIN setzen")
+                    Text(tr("PIN setzen"))
                 }
             }
 
@@ -2335,15 +2479,15 @@ fun ParentSettingsScreen(
                 var reply3 by remember(currentReplies) { mutableStateOf(currentReplies.getOrElse(2) { "" }) }
                 var reply4 by remember(currentReplies) { mutableStateOf(currentReplies.getOrElse(3) { "" }) }
 
-                Text("6. Voreingestellte Schnelltexte (unten im Chat)", fontWeight = FontWeight.Bold)
-                Text("Diese Felder erscheinen direkt über dem Eingabefeld im Chat und können angepasst werden.", fontSize = 13.sp, color = Color.Gray)
+                Text(tr("6. Voreingestellte Schnelltexte (unten im Chat)"), fontWeight = FontWeight.Bold)
+                Text(tr("Diese Felder erscheinen direkt über dem Eingabefeld im Chat und können angepasst werden."), fontSize = 13.sp, color = Color.Gray)
                 Spacer(modifier = Modifier.height(8.dp))
 
                 OutlinedTextField(
                     value = reply1,
                     onValueChange = { if (it.length <= 60) reply1 = it },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Feld 1") },
+                    label = { Text(tr("Feld 1")) },
                     singleLine = true
                 )
                 Spacer(modifier = Modifier.height(6.dp))
@@ -2351,7 +2495,7 @@ fun ParentSettingsScreen(
                     value = reply2,
                     onValueChange = { if (it.length <= 60) reply2 = it },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Feld 2") },
+                    label = { Text(tr("Feld 2")) },
                     singleLine = true
                 )
                 Spacer(modifier = Modifier.height(6.dp))
@@ -2359,7 +2503,7 @@ fun ParentSettingsScreen(
                     value = reply3,
                     onValueChange = { if (it.length <= 60) reply3 = it },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Feld 3") },
+                    label = { Text(tr("Feld 3")) },
                     singleLine = true
                 )
                 Spacer(modifier = Modifier.height(6.dp))
@@ -2367,29 +2511,35 @@ fun ParentSettingsScreen(
                     value = reply4,
                     onValueChange = { if (it.length <= 60) reply4 = it },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Feld 4") },
+                    label = { Text(tr("Feld 4")) },
                     singleLine = true
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
                         bleManager.setQuickReplies(listOf(reply1, reply2, reply3, reply4))
-                        infoBanner = "Schnelltexte gespeichert."
+                        infoBanner = tr("Schnelltexte gespeichert.")
                     }) {
-                        Text("Schnelltexte speichern")
+                        Text(tr("Schnelltexte speichern"))
                     }
                     OutlinedButton(onClick = {
                         bleManager.setQuickReplies(MeshCoreBleManager.DEFAULT_QUICK_REPLIES)
-                        infoBanner = "Standard-Schnelltexte wiederhergestellt."
+                        infoBanner = tr("Standard-Schnelltexte wiederhergestellt.")
                     }) {
-                        Text("Standard")
+                        Text(tr("Standard"))
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
                 HorizontalDivider()
                 Spacer(modifier = Modifier.height(8.dp))
+                Text("7. Sprache / Language", fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(6.dp))
+                LanguageChooser()
+                Spacer(modifier = Modifier.height(16.dp))
+                HorizontalDivider()
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "App-Version: ${MeshCoreBleManager.APP_VERSION}",
+                    text = tr("App-Version: {0}", MeshCoreBleManager.APP_VERSION),
                     fontSize = 13.sp,
                     color = Color.Gray
                 )
@@ -2400,15 +2550,15 @@ fun ParentSettingsScreen(
 
 private fun roomLoginLabel(info: RoomLoginInfo?, hasPassword: Boolean): String {
     if (info == null) {
-        return if (hasPassword) "Roomserver: nicht angemeldet" else "Roomserver: kein Passwort gespeichert"
+        return if (hasPassword) tr("Roomserver: nicht angemeldet") else tr("Roomserver: kein Passwort gespeichert")
     }
     return when (info.status) {
-        RoomLoginStatus.LOGGING_IN -> "Roomserver: Anmeldung läuft …"
-        RoomLoginStatus.LOGGED_IN -> "Roomserver: angemeldet"
+        RoomLoginStatus.LOGGING_IN -> tr("Roomserver: Anmeldung läuft …")
+        RoomLoginStatus.LOGGED_IN -> tr("Roomserver: angemeldet")
         RoomLoginStatus.FAILED -> if (info.detail.isNotBlank()) {
-            "Roomserver: Anmeldung fehlgeschlagen – ${info.detail}"
+            tr("Roomserver: Anmeldung fehlgeschlagen – {0}", info.detail)
         } else {
-            "Roomserver: Anmeldung fehlgeschlagen"
+            tr("Roomserver: Anmeldung fehlgeschlagen")
         }
     }
 }
@@ -2418,4 +2568,26 @@ private fun roomLoginColor(info: RoomLoginInfo?): Color = when (info?.status) {
     RoomLoginStatus.FAILED -> Color(0xFFC62828)
     RoomLoginStatus.LOGGING_IN -> Color(0xFFEF6C00)
     null -> Color.Gray
+}
+
+/** Flaggen-Auswahl (Deutsch / English). Die Sprache gilt sofort und wird gespeichert. */
+@Composable
+fun LanguageChooser() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val lang = AppLanguage.current
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FilterChip(
+            selected = lang == "de",
+            onClick = { AppLanguage.set(ctx, "de") },
+            label = { Text("\uD83C\uDDE9\uD83C\uDDEA  Deutsch", fontSize = 15.sp) }
+        )
+        FilterChip(
+            selected = lang == "en",
+            onClick = { AppLanguage.set(ctx, "en") },
+            label = { Text("\uD83C\uDDEC\uD83C\uDDE7  English", fontSize = 15.sp) }
+        )
+    }
 }

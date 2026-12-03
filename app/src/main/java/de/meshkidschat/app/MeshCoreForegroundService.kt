@@ -37,11 +37,13 @@ class MeshCoreForegroundService : Service() {
         private var sharedManagerInstance: MeshCoreBleManager? = null
 
         fun getOrCreateSharedManager(context: Context): MeshCoreBleManager {
+            AppLanguage.init(context.applicationContext)
             val existing = sharedManagerInstance
             if (existing != null) return existing
             synchronized(this) {
                 val again = sharedManagerInstance
                 if (again != null) return again
+                AppLanguage.init(context.applicationContext)
                 val created = MeshCoreBleManager(context.applicationContext)
                 sharedManagerInstance = created
                 return created
@@ -86,7 +88,7 @@ class MeshCoreForegroundService : Service() {
         super.onCreate()
         bleManager = getOrCreateSharedManager(applicationContext)
         ensureConnectionNotificationChannel()
-        promoteToForeground(buildConnectionNotification("Funkgerät wird vorbereitet...", false))
+        promoteToForeground(buildConnectionNotification(tr("Funkgerät wird vorbereitet..."), false))
         observeConnectionStatus()
     }
 
@@ -101,7 +103,7 @@ class MeshCoreForegroundService : Service() {
         }
         ensureConnectionNotificationChannel()
         val isConn = bleManager.isConnected.value
-        val stateText = if (isConn) "Funkgerät bereit" else bleManager.connectionState.value
+        val stateText = if (isConn) tr("Funkgerät bereit") else bleManager.connectionState.value
         promoteToForeground(buildConnectionNotification(stateText, isConn))
         if (intent?.getBooleanExtra(EXTRA_FROM_BOOT, false) == true && !isConn) {
             Log.i(TAG, "Start nach Neustart: versuche sofort zu verbinden")
@@ -124,7 +126,7 @@ class MeshCoreForegroundService : Service() {
             combine(bleManager.isConnected, bleManager.connectionState) { connected, state ->
                 Pair(connected, state)
             }.collect { (connected, state) ->
-                val text = if (connected) "Funkgerät bereit" else state
+                val text = if (connected) tr("Funkgerät bereit") else state
                 val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 manager.notify(NOTIFICATION_ID_FOREGROUND, buildConnectionNotification(text, connected))
             }
@@ -136,10 +138,10 @@ class MeshCoreForegroundService : Service() {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
                 CHANNEL_ID_CONNECTION,
-                "Funkgerät-Verbindung",
+                tr("Funkgerät-Verbindung"),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Hält die Verbindung zum MeshCore-Funkgerät im Hintergrund aktiv"
+                description = tr("Hält die Verbindung zum MeshCore-Funkgerät im Hintergrund aktiv")
                 setShowBadge(false)
             }
             manager.createNotificationChannel(channel)
@@ -160,7 +162,7 @@ class MeshCoreForegroundService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID_CONNECTION)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText(if (isConnected) "Verbunden · $statusText" else statusText)
+            .setContentText(if (isConnected) tr("Verbunden · {0}", statusText) else statusText)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
