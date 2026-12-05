@@ -37,6 +37,19 @@ jobs:
           fi
           chmod +x ./gradlew
 
+      # Unit-Tests laufen bei jedem Push, Pull Request und Release. Schlägt ein Test fehl, bricht der Bau ab.
+      # (Gibt es keine Tests, wird der Schritt übersprungen und der Bau läuft normal weiter.)
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Upload test report (only on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/
+          if-no-files-found: ignore
+
       # Beim Veröffentlichen eines Releases muss der Tag zur App-Version passen (Tag v3.0 = versionName 3.0).
       - name: Check release tag matches app version
         if: github.event_name == 'release'
