@@ -1,8 +1,8 @@
-# MeshKidsChat – Projektstand & Kontext (v3.4 / versionCode 46)
+# MeshKidsChat – Projektstand & Kontext (v3.5 / versionCode 47)
 
 ## Aktueller Stand
 - **App-Name:** MeshKidsChat
-- **Version:** `3.4` (`versionCode = 46`, `compileSdk = 35`, `minSdk = 26`, `targetSdk = 35`, Kotlin + Jetpack Compose)
+- **Version:** `3.5` (`versionCode = 47`, `compileSdk = 35`, `minSdk = 26`, `targetSdk = 35`, Kotlin + Jetpack Compose)
 - **Transport:** Umschaltbar zwischen **BLE** (Nordic UART Service `6E400001-...`, sicherer `as? BluetoothManager` / `bluetoothManager?.adapter`, Android-13+-`onCharacteristicChanged(..., value: ByteArray)`) und **WLAN (TCP)** mit editierbarem Host-/DynDNS-Feld sowie editierbarem Port (vorbelegt mit `5000`).
 - **Akku & Protokoll:**
   - Getrennte Konstanten-Objekte `MeshCoreCmd` und `MeshCoreResp`, mit `MeshCoreResp.BATT_AND_STORAGE = 0x0C` (Little Endian mV) und `MeshCoreCmd.GET_BATT_AND_STORAGE = 0x14`.
@@ -32,3 +32,4 @@
 - **Chatverlauf:** Das Funkgerät wird nach jeder Nachricht erneut abgefragt (`SYNC_NEXT_MESSAGE`), bis es `NO_MORE_MESSAGES` (`0x0A`) meldet – die App begrenzt den Abruf nicht. Gespeichert und angezeigt werden jetzt alle Nachrichten (Sicherheitsgrenze `MAX_MESSAGES_PER_TARGET = 5000` je Chat, vorher 20; die Chat-Ansicht kürzt nicht mehr). Der Verlauf liegt in der Datei `files/chat_history.json` (atomar geschrieben, im Hintergrund höchstens alle 0,5 s, sofort beim Beenden des Dienstes); der frühere Preferences-Eintrag `chat_history_json` wird beim ersten Start übernommen und gelöscht. Gruppenchat-Archive pro Gerät liegen als `files/chat_archive_<Geräteschlüssel>.json`. Was das Funkgerät selbst nicht mehr vorhält (Warteschlange begrenzt), kann nicht nachträglich abgerufen werden.
 - **Chatverlauf löschen:** Im Admin-Bereich hat jeder Kontakt und jeder Gruppenchat den Button „Chatverlauf löschen (Anzahl)“ mit Rückfrage (`clearChatHistory(targetId)`).
 - **Kompakte Eingabefelder (Admin-Bereich):** Alle Textfelder im Admin-Bereich verwenden `CompactTextField` (Basis: `BasicTextField` + `OutlinedTextFieldDefaults.DecorationBox`) mit 8 dp Innenabstand (`ADMIN_FIELD_PADDING`, Material-Standard 16 dp) und ohne die feste Mindesthöhe von 56 dp; Platzhaltertexte in `bodyMedium`. Die Felder im Chat bleiben normale `OutlinedTextField`. (Das frühere „Rand“-Anliegen betraf diese Felder, nicht die Pop-up-Dialoge; `CompactAlertDialog` bleibt zusätzlich bestehen.)
+- **Pull Requests (Runde 1, v3.5):** #9 `RxPacketParser` (Kanal-Hash aus `PUSH_LOG_RX_DATA`; Transport-Codes nur bei Route 0 und 3, wie in der MeshCore-Firmware) mit Unit-Tests `RxPacketParserTest`; #13 restliche Übersetzungen (`Sender`, `MeshCore Gerät`, `Scope / Region: {0}`), unnötiges `onPress` im Chat entfernt, alte `ParentPinManager.kt` gelöscht; #16 `rememberSaveable` für Eingaben (Drehen des Geräts); #18 `imePadding` im Admin-Bereich. Unit-Tests laufen im Workflow (`testDebugUnitTest`).
