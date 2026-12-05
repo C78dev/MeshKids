@@ -16,6 +16,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -1429,7 +1430,7 @@ fun AdminSettingsScreen(
                         fontSize = 13.sp
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
+                    CompactTextField(
                         value = roomPwInput,
                         onValueChange = { roomPwInput = it.take(15) },
                         label = { Text(tr("Passwort (max. 15 Zeichen)")) },
@@ -1562,7 +1563,7 @@ fun AdminSettingsScreen(
                                 popupMenuExpanded = expanded && popupFilteredScopes.isNotEmpty()
                             }
                         ) {
-                            OutlinedTextField(
+                            CompactTextField(
                                 value = popupScopeField,
                                 onValueChange = { raw ->
                                     if (raw.length <= 32) {
@@ -1720,7 +1721,7 @@ fun AdminSettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 if (activeConnMode == "WIFI") {
-                    OutlinedTextField(
+                    CompactTextField(
                         value = wifiHostInput,
                         onValueChange = { wifiHostInput = it },
                         modifier = Modifier.fillMaxWidth(),
@@ -1739,7 +1740,7 @@ fun AdminSettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedTextField(
+                        CompactTextField(
                             value = wifiPortInput,
                             onValueChange = { raw ->
                                 wifiPortInput = raw.filter { it.isDigit() }.take(5)
@@ -1876,7 +1877,7 @@ fun AdminSettingsScreen(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFF7FAFC))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                        OutlinedTextField(
+                        CompactTextField(
                             value = contactSearch,
                             onValueChange = {
                                 contactSearch = it
@@ -1975,7 +1976,7 @@ fun AdminSettingsScreen(
                                         }
                                     }
                                     var aliasFocused by remember(contact.pubKeyPrefixHex) { mutableStateOf(false) }
-                                    OutlinedTextField(
+                                    CompactTextField(
                                         value = aliasField,
                                         onValueChange = { aliasField = it },
                                         modifier = Modifier
@@ -2038,7 +2039,7 @@ fun AdminSettingsScreen(
                 Text(tr("Zusätzliche Alias-Namen nur für Gruppenchats (ohne Geräte-Kontakt)"), fontWeight = FontWeight.SemiBold)
                 Text(tr("Falls ein Absender aus dem Chat nicht in der Geräte-Kontaktliste steht, hier Namen aus dem Chat und Alias eintragen."), fontSize = 12.sp, color = Color.Gray)
                 Spacer(modifier = Modifier.height(6.dp))
-                OutlinedTextField(
+                CompactTextField(
                     value = manualChatName,
                     onValueChange = { if (it.length <= 48) manualChatName = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -2047,7 +2048,7 @@ fun AdminSettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
+                    CompactTextField(
                         value = manualAliasName,
                         onValueChange = { if (it.length <= 24) manualAliasName = it },
                         modifier = Modifier.weight(1f),
@@ -2148,7 +2149,7 @@ fun AdminSettingsScreen(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFF7FAFC))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                        OutlinedTextField(
+                        CompactTextField(
                             value = channelSearch,
                             onValueChange = {
                                 channelSearch = it
@@ -2236,7 +2237,7 @@ fun AdminSettingsScreen(
                                     }
                                     Spacer(modifier = Modifier.height(6.dp))
                                     var chAliasFocused by remember(channel.index) { mutableStateOf(false) }
-                                    OutlinedTextField(
+                                    CompactTextField(
                                         value = aliasField,
                                         onValueChange = { aliasField = it },
                                         modifier = Modifier
@@ -2310,7 +2311,7 @@ fun AdminSettingsScreen(
                                                     scopeMenuExpanded = expanded && filteredScopes.isNotEmpty()
                                                 }
                                             ) {
-                                                OutlinedTextField(
+                                                CompactTextField(
                                                     value = scopeField,
                                                     onValueChange = { raw ->
                                                         if (raw.length <= 32) {
@@ -2418,7 +2419,7 @@ fun AdminSettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
+                    CompactTextField(
                         value = kidName,
                         onValueChange = {
                             kidName = it
@@ -2446,7 +2447,7 @@ fun AdminSettingsScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(tr("5. Admin-PIN ändern"), fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(6.dp))
-                OutlinedTextField(
+                CompactTextField(
                     value = newPin,
                     onValueChange = { raw ->
                         newPin = raw.filter { it in '0'..'9' }.take(AdminPinManager.MAX_PIN_LENGTH)
@@ -2458,7 +2459,7 @@ fun AdminSettingsScreen(
                     singleLine = true
                 )
                 Spacer(modifier = Modifier.height(6.dp))
-                OutlinedTextField(
+                CompactTextField(
                     value = confirmNewPin,
                     onValueChange = { raw ->
                         confirmNewPin = raw.filter { it in '0'..'9' }.take(AdminPinManager.MAX_PIN_LENGTH)
@@ -2519,7 +2520,7 @@ fun AdminSettingsScreen(
                 Text(tr("Diese Felder erscheinen direkt über dem Eingabefeld im Chat und können angepasst werden."), fontSize = 13.sp, color = Color.Gray)
                 Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedTextField(
+                CompactTextField(
                     value = reply1,
                     onValueChange = { if (it.length <= 60) reply1 = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -2527,7 +2528,7 @@ fun AdminSettingsScreen(
                     singleLine = true
                 )
                 Spacer(modifier = Modifier.height(6.dp))
-                OutlinedTextField(
+                CompactTextField(
                     value = reply2,
                     onValueChange = { if (it.length <= 60) reply2 = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -2535,7 +2536,7 @@ fun AdminSettingsScreen(
                     singleLine = true
                 )
                 Spacer(modifier = Modifier.height(6.dp))
-                OutlinedTextField(
+                CompactTextField(
                     value = reply3,
                     onValueChange = { if (it.length <= 60) reply3 = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -2543,7 +2544,7 @@ fun AdminSettingsScreen(
                     singleLine = true
                 )
                 Spacer(modifier = Modifier.height(6.dp))
-                OutlinedTextField(
+                CompactTextField(
                     value = reply4,
                     onValueChange = { if (it.length <= 60) reply4 = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -2691,4 +2692,64 @@ private fun ClearHistoryButton(count: Int, onClick: () -> Unit) {
             color = if (count > 0) Color(0xFFC62828) else Color.Gray
         )
     }
+}
+
+/** Innenabstand der Eingabefelder im Admin-Bereich (Standard von Material wäre 16 dp). */
+private val ADMIN_FIELD_PADDING = 8.dp
+
+/**
+ * Wie OutlinedTextField, aber mit schmalem Innenabstand (8 dp statt 16 dp) und ohne die feste Mindesthöhe von 56 dp.
+ * Platzhaltertext in kleinerer Schrift, damit er seltener umbricht.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CompactTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    singleLine: Boolean = false,
+    label: (@Composable () -> Unit)? = null,
+    placeholder: (@Composable () -> Unit)? = null,
+    visualTransformation: androidx.compose.ui.text.input.VisualTransformation =
+        androidx.compose.ui.text.input.VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    colors: TextFieldColors = OutlinedTextFieldDefaults.colors()
+) {
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val styledPlaceholder: (@Composable () -> Unit)? = if (placeholder != null) {
+        { ProvideTextStyle(MaterialTheme.typography.bodyMedium) { placeholder() } }
+    } else {
+        null
+    }
+    val textColor = if (focused) colors.focusedTextColor else colors.unfocusedTextColor
+    androidx.compose.foundation.text.BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.then(
+            if (label != null) Modifier.padding(top = 8.dp) else Modifier
+        ),
+        enabled = enabled,
+        textStyle = LocalTextStyle.current.copy(color = textColor),
+        cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = keyboardOptions,
+        singleLine = singleLine,
+        visualTransformation = visualTransformation,
+        interactionSource = interactionSource,
+        decorationBox = { innerTextField ->
+            OutlinedTextFieldDefaults.DecorationBox(
+                value = value,
+                innerTextField = innerTextField,
+                enabled = enabled,
+                singleLine = singleLine,
+                visualTransformation = visualTransformation,
+                interactionSource = interactionSource,
+                label = label,
+                placeholder = styledPlaceholder,
+                colors = colors,
+                contentPadding = PaddingValues(horizontal = ADMIN_FIELD_PADDING, vertical = ADMIN_FIELD_PADDING)
+            )
+        }
+    )
 }
