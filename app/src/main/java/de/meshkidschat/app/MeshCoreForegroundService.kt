@@ -115,6 +115,11 @@ class MeshCoreForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        try {
+            bleManager.flushMessagesToDisk()
+        } catch (e: Exception) {
+            Log.w(TAG, "Chatverlauf beim Beenden nicht gespeichert", e)
+        }
         statusObserverJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()

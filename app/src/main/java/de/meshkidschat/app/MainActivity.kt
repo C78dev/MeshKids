@@ -491,9 +491,7 @@ fun MeshKidsApp(
                     lastReadTimestamps[selectedTarget.id] ?: 0L
                 }
                 val orderedTargetMessages = remember(messages, selectedTarget.id) {
-                    messages
-                        .filter { it.targetId == selectedTarget.id }
-                        .takeLast(20)
+                    messages.filter { it.targetId == selectedTarget.id }
                 }
                 val firstUnreadMsgId = remember(orderedTargetMessages, chatOpenCutoffTs) {
                     if (chatOpenCutoffTs <= 0L) {
@@ -1194,7 +1192,7 @@ fun AdminPinDialog(
         }
     }
 
-    AlertDialog(
+    CompactAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -1368,6 +1366,38 @@ fun AdminSettingsScreen(
     }
     val adminListState = androidx.compose.foundation.lazy.rememberLazyListState()
 
+    // Chatverlauf löschen (je Chat im Admin-Bereich)
+    val allMessagesForCounts by bleManager.messages.collectAsState()
+    val messageCounts = remember(allMessagesForCounts) {
+        allMessagesForCounts.groupingBy { it.targetId }.eachCount()
+    }
+    var clearHistoryTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    if (clearHistoryTarget != null) {
+        val (clearId, clearName) = clearHistoryTarget!!
+        val clearCount = messageCounts[clearId] ?: 0
+        CompactAlertDialog(
+            onDismissRequest = { clearHistoryTarget = null },
+            title = { Text(tr("Chatverlauf löschen?")) },
+            text = {
+                Text(tr("Den gesamten Chatverlauf von „{0}“ ({1} Nachrichten) löschen? Das kann nicht rückgängig gemacht werden.", clearName, clearCount))
+            },
+            confirmButton = {
+                Button(onClick = {
+                    bleManager.clearChatHistory(clearId)
+                    infoBanner = tr("Chatverlauf von „{0}“ gelöscht.", clearName)
+                    clearHistoryTarget = null
+                }) {
+                    Text(tr("Löschen"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearHistoryTarget = null }) {
+                    Text(tr("Abbrechen"))
+                }
+            }
+        )
+    }
+
     val roomLogin by bleManager.roomLogin.collectAsState()
     var roomPwContact by remember { mutableStateOf<MeshContact?>(null) }
     var roomPwInput by remember { mutableStateOf("") }
@@ -1383,7 +1413,7 @@ fun AdminSettingsScreen(
 
     if (roomPwContact != null) {
         val roomContact = roomPwContact!!
-        AlertDialog(
+        CompactAlertDialog(
             onDismissRequest = {
                 roomPwContact = null
                 roomPwInput = ""
@@ -1455,7 +1485,7 @@ fun AdminSettingsScreen(
     }
 
     if (pinErrorPopupMessage != null) {
-        AlertDialog(
+        CompactAlertDialog(
             onDismissRequest = { pinErrorPopupMessage = null },
             title = { Text(tr("Admin-PIN ungültig")) },
             text = { Text(pinErrorPopupMessage!!) },
@@ -1486,7 +1516,7 @@ fun AdminSettingsScreen(
             }
         }
 
-        AlertDialog(
+        CompactAlertDialog(
             onDismissRequest = { scopePopupChannel = null },
             title = {
                 Text(
@@ -1961,6 +1991,9 @@ fun AdminSettingsScreen(
                                         placeholder = { Text(tr("Alias (z. B. Mama) – wird beim Verlassen gespeichert")) },
                                         singleLine = true
                                     )
+                                    ClearHistoryButton(count = messageCounts[contact.pubKeyPrefixHex] ?: 0) {
+                                        clearHistoryTarget = contact.pubKeyPrefixHex to contact.displayName
+                                    }
                                 }
                             }
                         }
@@ -2219,6 +2252,9 @@ fun AdminSettingsScreen(
                                         placeholder = { Text(tr("Alias (z. B. Familie) – wird beim Verlassen gespeichert")) },
                                         singleLine = true
                                     )
+                                    ClearHistoryButton(count = messageCounts["ch_${channel.index}"] ?: 0) {
+                                        clearHistoryTarget = "ch_${channel.index}" to channel.displayName
+                                    }
                                     Spacer(modifier = Modifier.height(8.dp))
                                     var scopeFocused by remember(channel.index) { mutableStateOf(false) }
                                     var scopeMenuExpanded by remember(channel.index) { mutableStateOf(false) }
@@ -2588,6 +2624,71 @@ fun LanguageChooser() {
             selected = lang == "en",
             onClick = { AppLanguage.set(ctx, "en") },
             label = { Text("\uD83C\uDDEC\uD83C\uDDE7  English", fontSize = 15.sp) }
+        )
+    }
+}
+
+/** Randabstand von Dialogen im Admin-Bereich zum Bildschirmrand. */
+private val ADMIN_DIALOG_OUTER_MARGIN = 8.dp
+
+/** Innenabstand des Dialoginhalts im Admin-Bereich. */
+private val ADMIN_DIALOG_INNER_PADDING = 12.dp
+
+/**
+ * Wie AlertDialog, aber mit schmalem Rand (8 dp zum Bildschirmrand, 12 dp Innenabstand) und fast voller Breite.
+ * Parameter wie bei AlertDialog, damit Aufrufe einfach getauscht werden können.
+ */
+@Composable
+fun CompactAlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null
+) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(ADMIN_DIALOG_OUTER_MARGIN)
+        ) {
+            Column(modifier = Modifier.padding(ADMIN_DIALOG_INNER_PADDING)) {
+                if (title != null) {
+                    ProvideTextStyle(MaterialTheme.typography.headlineSmall) { title() }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+                if (text != null) {
+                    Box(modifier = Modifier.weight(1f, fill = false)) {
+                        ProvideTextStyle(MaterialTheme.typography.bodyMedium) { text() }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    dismissButton?.invoke()
+                    confirmButton()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClearHistoryButton(count: Int, onClick: () -> Unit) {
+    TextButton(onClick = onClick, enabled = count > 0) {
+        Text(
+            text = tr("Chatverlauf löschen ({0})", count),
+            fontSize = 12.sp,
+            color = if (count > 0) Color(0xFFC62828) else Color.Gray
         )
     }
 }

@@ -121,7 +121,9 @@ class MeshCoreBleManager(private val context: Context) {
         const val RECONNECT_INTERVAL_MS: Long = 4_000L
         const val APP_VERSION: String = BuildConfig.VERSION_NAME
         const val MAX_CHANNELS: Int = 32
-        const val MAX_MESSAGES_PER_TARGET: Int = 20
+        /** Sicherheitsgrenze pro Chat (praktisch „alle“ Nachrichten); ältere werden erst darüber verworfen. */
+        const val MAX_MESSAGES_PER_TARGET: Int = 5000
+        const val CHAT_HISTORY_FILE: String = "chat_history.json"
         const val MAX_TEXT_BYTES: Int = 160
 
         object MeshCoreCmd {
@@ -146,6 +148,7 @@ class MeshCoreBleManager(private val context: Context) {
             const val END_OF_CONTACTS: Byte = 0x04
             const val CODE_SENT: Byte = 0x06
             const val CONTACT_MSG_RECV: Byte = 0x07
+            const val NO_MORE_MESSAGES: Byte = 0x0A
             const val CHANNEL_MSG_RECV: Byte = 0x08
             const val CONTACT_MSG_RECV_V3: Byte = 0x10
             const val CHANNEL_MSG_RECV_V3: Byte = 0x11
@@ -388,6 +391,8 @@ class MeshCoreBleManager(private val context: Context) {
     private val _channels = MutableStateFlow<List<MeshChannel>>(loadCachedDeviceChannels())
     val channels: StateFlow<List<MeshChannel>> = _channels
 
+    private val persistPending = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val persistLock = Any()
     private val _messages = MutableStateFlow<List<ChatMessage>>(loadPersistedMessages())
     val messages: StateFlow<List<ChatMessage>> = _messages
 
@@ -497,7 +502,7 @@ class MeshCoreBleManager(private val context: Context) {
         _quickReplies.value = cleaned
     }
 
-    private fun trimAndPersistMessages(rawList: List<ChatMessage>): List<ChatMessage> {
+    private fun trimMessages(rawList: List<ChatMessage>): List<ChatMessage> {
         val countsByTarget = mutableMapOf<String, Int>()
         val keptReversed = ArrayList<ChatMessage>(rawList.size)
         for (i in rawList.indices.reversed()) {
@@ -508,46 +513,100 @@ class MeshCoreBleManager(private val context: Context) {
                 keptReversed.add(msg)
             }
         }
-        val trimmed = keptReversed.asReversed()
-        saveMessagesToPrefs(trimmed)
-        return trimmed
+        return keptReversed.asReversed()
     }
 
     private fun updateMessages(transform: (List<ChatMessage>) -> List<ChatMessage>) {
         _messages.update { current ->
-            trimAndPersistMessages(transform(current))
+            trimMessages(transform(current))
+        }
+        schedulePersistMessages()
+    }
+
+    /** Fasst viele Änderungen zusammen und schreibt höchstens alle 0,5 s (im Hintergrund). */
+    private fun schedulePersistMessages() {
+        if (!persistPending.compareAndSet(false, true)) return
+        scope.launch {
+            delay(500)
+            persistPending.set(false)
+            persistMessagesNow(_messages.value)
         }
     }
 
-    private fun saveMessagesToPrefs(list: List<ChatMessage>) {
+    /** Schreibt den Chatverlauf sofort (z. B. beim Beenden des Dienstes). */
+    fun flushMessagesToDisk() {
+        persistMessagesNow(_messages.value)
+    }
+
+    private fun dataFile(name: String): java.io.File = java.io.File(context.filesDir, name)
+
+    private fun writeTextAtomically(file: java.io.File, text: String) {
+        val tmp = java.io.File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(text, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    private fun persistMessagesNow(list: List<ChatMessage>) {
         try {
-            val arr = JSONArray()
-            for (msg in list) {
-                val ackArr = JSONArray()
-                for (tag in msg.expectedAckTags) {
-                    ackArr.put(tag)
-                }
-                val obj = JSONObject().apply {
-                    put("id", msg.id)
-                    put("targetId", msg.targetId)
-                    put("senderName", msg.senderName ?: JSONObject.NULL)
-                    put("rawSenderName", msg.rawSenderName ?: JSONObject.NULL)
-                    put("text", msg.text)
-                    put("isFromMe", msg.isFromMe)
-                    put("deliveryStatus", msg.deliveryStatus.name)
-                    put("expectedAckTags", ackArr)
-                    put("timestamp", msg.timestamp)
-                }
-                arr.put(obj)
+            val json = messagesToJson(list)
+            synchronized(persistLock) {
+                writeTextAtomically(dataFile(CHAT_HISTORY_FILE), json)
             }
-            prefs.edit().putString("chat_history_json", arr.toString()).apply()
         } catch (e: Exception) {
             Log.w(TAG, "Chatverlauf konnte nicht gespeichert werden", e)
         }
     }
 
+    private fun messagesToJson(list: List<ChatMessage>): String {
+        val arr = JSONArray()
+        for (msg in list) {
+            val ackArr = JSONArray()
+            for (tag in msg.expectedAckTags) {
+                ackArr.put(tag)
+            }
+            val obj = JSONObject().apply {
+                put("id", msg.id)
+                put("targetId", msg.targetId)
+                put("senderName", msg.senderName ?: JSONObject.NULL)
+                put("rawSenderName", msg.rawSenderName ?: JSONObject.NULL)
+                put("text", msg.text)
+                put("isFromMe", msg.isFromMe)
+                put("deliveryStatus", msg.deliveryStatus.name)
+                put("expectedAckTags", ackArr)
+                put("timestamp", msg.timestamp)
+            }
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
     private fun loadPersistedMessages(): List<ChatMessage> {
-        val rawJson = prefs.getString("chat_history_json", null) ?: return emptyList()
+        val file = dataFile(CHAT_HISTORY_FILE)
+        if (file.exists()) {
+            return try {
+                val parsed = parseMessagesJson(file.readText(Charsets.UTF_8))
+                if (parsed.isEmpty() && file.length() > 4) {
+                    // Datei ist nicht leer, ließ sich aber nicht lesen: Kopie aufheben statt später zu überschreiben
+                    file.copyTo(dataFile("chat_history.bak"), overwrite = true)
+                }
+                parsed
+            } catch (e: Exception) {
+                Log.w(TAG, "Chatverlauf-Datei nicht lesbar", e)
+                emptyList()
+            }
+        }
+        // Übernahme aus der früheren Speicherung in den Preferences
+        val legacy = prefs.getString("chat_history_json", null) ?: return emptyList()
+        val parsed = parseMessagesJson(legacy)
+        persistMessagesNow(parsed)
+        prefs.edit().remove("chat_history_json").apply()
+        return parsed
+    }
+
+    private fun parseMessagesJson(rawJson: String): List<ChatMessage> {
         return try {
             val arr = JSONArray(rawJson)
             val parsed = ArrayList<ChatMessage>(arr.length())
@@ -1566,11 +1625,13 @@ class MeshCoreBleManager(private val context: Context) {
             editor.remove("channel_scope_$idx")
         }
         for (key in prefs.all.keys) {
-            if (key.startsWith("contact_alias_")) {
+            // Kontakt-Aliase und Roomserver-Passwörter gehören zur Konfiguration des bisherigen Geräts
+            if (key.startsWith("contact_alias_") || key.startsWith("room_pw_")) {
                 editor.remove(key)
             }
         }
         editor.apply()
+        resetRoomLoginState()
 
         _contacts.value = emptyList()
         _channels.value = emptyList()
@@ -1579,11 +1640,55 @@ class MeshCoreBleManager(private val context: Context) {
         clearAllUnreadTargetIds()
     }
 
+    private fun channelArchiveFile(nodeKey: String): java.io.File =
+        dataFile("chat_archive_" + nodeKey.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".json")
+
+    private fun isChannelTargetId(targetId: String) = targetId.startsWith("ch_")
+
+    /** Legt die Gruppenchat-Nachrichten des Geräts [nodeKey] zur Seite und entfernt sie aus dem aktiven Verlauf. */
+    private fun archiveChannelMessagesForNode(nodeKey: String) {
+        val channelMessages = _messages.value.filter { isChannelTargetId(it.targetId) }
+        try {
+            val file = channelArchiveFile(nodeKey)
+            if (channelMessages.isEmpty()) {
+                file.delete()
+            } else {
+                writeTextAtomically(file, messagesToJson(channelMessages))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Gruppenchat-Archiv für $nodeKey konnte nicht gespeichert werden", e)
+        }
+        updateMessages { list -> list.filterNot { isChannelTargetId(it.targetId) } }
+    }
+
+    /** Stellt früher abgelegte Gruppenchat-Nachrichten des Geräts [nodeKey] wieder her (falls vorhanden). */
+    private fun restoreChannelMessagesForNode(nodeKey: String) {
+        val file = channelArchiveFile(nodeKey)
+        val raw = try {
+            if (file.exists()) file.readText(Charsets.UTF_8) else prefs.getString("chat_archive_$nodeKey", null)
+        } catch (e: Exception) {
+            Log.w(TAG, "Gruppenchat-Archiv für $nodeKey nicht lesbar", e)
+            null
+        } ?: return
+        val restored = parseMessagesJson(raw).filter { isChannelTargetId(it.targetId) }
+        file.delete()
+        prefs.edit().remove("chat_archive_$nodeKey").apply()
+        if (restored.isNotEmpty()) {
+            Log.i(TAG, "Stelle ${restored.size} Gruppenchat-Nachrichten für $nodeKey wieder her")
+            updateMessages { list -> list + restored }
+        }
+    }
+
     private fun prepareForNodeSwitch(newNodeKey: String) {
         val persistedNodeKey = prefs.getString("last_connected_node_key", null)
         val effectivePrevious = lastConnectedNodeKey ?: persistedNodeKey
         if (effectivePrevious != null && effectivePrevious != newNodeKey) {
+            Log.i(TAG, "Gerätewechsel erkannt: $effectivePrevious -> $newNodeKey")
+            // Gruppenchat-Nachrichten (Kanal-Nummern gelten nur pro Gerät) beim alten Gerät ablegen,
+            // damit sie nicht im Kanal mit gleicher Nummer des neuen Geräts erscheinen.
+            archiveChannelMessagesForNode(effectivePrevious)
             wipeNodeScopedData()
+            restoreChannelMessagesForNode(newNodeKey)
         }
         lastConnectedNodeKey = newNodeKey
         prefs.edit().putString("last_connected_node_key", newNodeKey).apply()
@@ -1969,6 +2074,15 @@ class MeshCoreBleManager(private val context: Context) {
      * Sendet eine nicht zugestellte Einzelchat-Nachricht erneut. Die alte Nachricht wird entfernt
      * und der Text neu gesendet (neuer Zeitstempel, neue Bestätigungs-Tags).
      */
+    /** Löscht den gesamten Verlauf eines Chats (Kontakt: Schlüssel-Präfix, Gruppenchat: `ch_<Nr>`). */
+    fun clearChatHistory(targetId: String) {
+        val ids = _messages.value.filter { it.targetId == targetId }.map { it.id }
+        ids.forEach { activeSendJobs.remove(it)?.cancel() }
+        updateMessages { list -> list.filterNot { it.targetId == targetId } }
+        removeUnreadTargetId(targetId)
+        Log.i(TAG, "Chatverlauf von $targetId gelöscht (${ids.size} Nachrichten)")
+    }
+
     fun retryMessage(target: ChatTarget, messageId: String) {
         if (target.type != ChatTargetType.CONTACT) return
         val msg = _messages.value.firstOrNull { it.id == messageId && it.isFromMe && it.targetId == target.id }
@@ -2591,6 +2705,9 @@ class MeshCoreBleManager(private val context: Context) {
             }
             MeshCoreResp.END_OF_CONTACTS -> {
                 loginAllAllowedRooms()
+            }
+            MeshCoreResp.NO_MORE_MESSAGES -> {
+                Log.v(TAG, "Keine weiteren Nachrichten im Funkgerät")
             }
             PUSH_LOGIN_SUCCESS -> handleRoomLoginResult(frame, true)
             PUSH_LOGIN_FAIL -> handleRoomLoginResult(frame, false)
