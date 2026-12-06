@@ -138,11 +138,47 @@ fun MeshKidsApp(
         }
     }
 
+    val permContext = androidx.compose.ui.platform.LocalContext.current
+    val connModeForPerms by bleManager.connectionMode.collectAsState()
+    // Nach einer Ablehnung: System fragt nicht mehr, nur noch die App-Einstellungen helfen
+    var permNeedsSettings by remember { mutableStateOf(false) }
+
+    fun requiredPermissions(): List<String> = buildList {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            add(Manifest.permission.BLUETOOTH_SCAN)
+            add(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    fun missingPermissions(): List<String> = requiredPermissions().filter {
+        androidx.core.content.ContextCompat.checkSelfPermission(bleManager.appContext, it) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+    fun findActivity(): android.app.Activity? {
+        var c: android.content.Context? = permContext
+        while (c is android.content.ContextWrapper) {
+            if (c is android.app.Activity) return c
+            c = c.baseContext
+        }
+        return null
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
         val allOk = checkBlePermissionsGranted()
         permissionsGranted = allOk
+        val activity = findActivity()
+        // Fehlt noch etwas und zeigt das System keine Begründung mehr, ist es dauerhaft verweigert
+        permNeedsSettings = !allOk && activity != null && missingPermissions().none {
+            androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(activity, it)
+        }
         if (!bleManager.isManualDisconnect() && bleManager.hasSavedConnectionTarget()) {
             MeshCoreForegroundService.startService(bleManager.appContext)
         }
@@ -151,19 +187,9 @@ fun MeshKidsApp(
         }
     }
 
+    // Beim Drehen wird die Activity neu erzeugt: nur einmal pro Instanz und nur fehlende Rechte anfragen
+    var permissionsRequested by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        val perms = buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                add(Manifest.permission.BLUETOOTH_SCAN)
-                add(Manifest.permission.BLUETOOTH_CONNECT)
-            } else {
-                add(Manifest.permission.ACCESS_FINE_LOCATION)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }.toTypedArray()
-
         permissionsGranted = checkBlePermissionsGranted()
         if (!bleManager.isManualDisconnect() && bleManager.hasSavedConnectionTarget()) {
             MeshCoreForegroundService.startService(bleManager.appContext)
@@ -171,15 +197,22 @@ fun MeshKidsApp(
         if (permissionsGranted && !bleManager.isManualDisconnect()) {
             bleManager.autoConnectIfSaved()
         }
-        if (perms.isNotEmpty()) {
-            permissionLauncher.launch(perms)
+        val missing = missingPermissions()
+        if (missing.isNotEmpty() && !permissionsRequested) {
+            permissionsRequested = true
+            permissionLauncher.launch(missing.toTypedArray())
         }
     }
 
     DisposableEffect(lifecycleOwner, permissionsGranted) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && permissionsGranted) {
-                bleManager.autoConnectIfSaved()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                // Rechte können in den App-Einstellungen geändert worden sein
+                permissionsGranted = checkBlePermissionsGranted()
+                if (permissionsGranted) {
+                    permNeedsSettings = false
+                    bleManager.autoConnectIfSaved()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -240,6 +273,7 @@ fun MeshKidsApp(
     }
 
     val quickReplies by bleManager.quickReplies.collectAsState()
+    val roomLoginMap by bleManager.roomLogin.collectAsState()
 
     val requestedTargetId by pendingOpenTargetId.collectAsState()
     var selectedTargetId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -263,20 +297,42 @@ fun MeshKidsApp(
         unreadTargetIds.intersect(allowedTargetIds)
     }
 
-    DisposableEffect(selectedTarget?.id) {
+    var showPinDialog by remember { mutableStateOf(false) }
+    var showAdminSettings by remember { mutableStateOf(false) }
+    // Name aus dem Gruppenchat (5 s gehalten): wird nach der PIN-Abfrage im Admin-Bereich als Alias-Vorlage eingetragen
+    var pendingAliasName by remember { mutableStateOf<String?>(null) }
+
+    // Aktiver Chat nur solange die App sichtbar ist: bei gesperrtem Handy oder im Hintergrund
+    // soll eine neue Nachricht Ton und Benachrichtigung auslösen. Admin-Bereich und PIN-Dialog
+    // schließen sich beim Verlassen, damit "Zuletzt verwendet" nicht ohne PIN in den Admin-Bereich führt.
+    // (Ein Permission-Dialog löst nur ON_PAUSE aus, kein ON_STOP.)
+    DisposableEffect(lifecycleOwner, selectedTarget?.id) {
         val activeId = selectedTarget?.id
-        bleManager.setActiveChatTargetId(activeId)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            bleManager.setActiveChatTargetId(activeId)
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> bleManager.setActiveChatTargetId(activeId)
+                Lifecycle.Event.ON_STOP -> {
+                    bleManager.setActiveChatTargetId(null)
+                    showAdminSettings = false
+                    showPinDialog = false
+                    // Keine alte Alias-Vorlage beim nächsten Öffnen des Admin-Bereichs
+                    pendingAliasName = null
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             if (activeId != null) {
                 bleManager.setActiveChatTargetId(null)
             }
         }
     }
 
-    var showPinDialog by remember { mutableStateOf(false) }
-    var showAdminSettings by remember { mutableStateOf(false) }
-    // Name aus dem Gruppenchat (5 s gehalten): wird nach der PIN-Abfrage im Admin-Bereich als Alias-Vorlage eingetragen
-    var pendingAliasName by remember { mutableStateOf<String?>(null) }
     val languageContext = androidx.compose.ui.platform.LocalContext.current
 
     // Bei Sprachwechsel: Standard-Schnelltexte in der neuen Sprache anzeigen
@@ -356,6 +412,7 @@ fun MeshKidsApp(
     Scaffold(
         modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding(),
         topBar = {
+            Column {
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -473,6 +530,38 @@ fun MeshKidsApp(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.primary)
             )
+            // Im WLAN-Modus sind keine Bluetooth-Rechte nötig
+            if (connModeForPerms != "WIFI" && !permissionsGranted) {
+                Surface(color = Color(0xFFFFF3E0), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = tr("Bluetooth-Berechtigung fehlt. Bitte einen Erwachsenen fragen."),
+                            color = Color(0xFFE65100),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = {
+                            if (permNeedsSettings) {
+                                val intent = Intent(
+                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    android.net.Uri.fromParts("package", permContext.packageName, null)
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                permContext.startActivity(intent)
+                            } else {
+                                permissionLauncher.launch(missingPermissions().toTypedArray())
+                            }
+                        }) {
+                            Text(tr("Erlauben"))
+                        }
+                    }
+                }
+            }
+            }
         }
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
@@ -493,7 +582,9 @@ fun MeshKidsApp(
                     lastReadTimestamps[selectedTarget.id] ?: 0L
                 }
                 val orderedTargetMessages = remember(messages, selectedTarget.id) {
-                    messages.filter { it.targetId == selectedTarget.id }
+                    val forTarget = messages.filter { it.targetId == selectedTarget.id }
+                    // Roomserver: Reihenfolge wie auf dem Server (Beitrags-Zeitstempel), abgerufene und lokale Beiträge gemischt
+                    if (selectedTarget.contact?.nodeType == 3) orderRoomMessages(forTarget) else forTarget
                 }
                 val firstUnreadMsgId = remember(orderedTargetMessages, chatOpenCutoffTs) {
                     if (chatOpenCutoffTs <= 0L) {
@@ -517,7 +608,13 @@ fun MeshKidsApp(
                     onSenderNameLongPress = { name ->
                         pendingAliasName = name
                         showPinDialog = true
-                    }
+                    },
+                    roomStatusText = if (selectedTarget.contact?.nodeType == 3) {
+                        roomLoginLabel(roomLoginMap[selectedTarget.id], bleManager.hasRoomPassword(selectedTarget.id))
+                    } else {
+                        null
+                    },
+                    onRefreshRoom = { bleManager.refreshRoomHistory(selectedTarget.id) }
                 )
             }
         }
@@ -681,7 +778,9 @@ fun KidChatScreen(
     maxPayloadBytes: Int = MeshCoreBleManager.MAX_TEXT_BYTES,
     onSendMessage: (String) -> Unit,
     onRetryMessage: (ChatMessage) -> Unit = {},
-    onSenderNameLongPress: (String) -> Unit = {}
+    onSenderNameLongPress: (String) -> Unit = {},
+    roomStatusText: String? = null,
+    onRefreshRoom: () -> Unit = {}
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     val clipboardManager = LocalClipboardManager.current
@@ -857,6 +956,31 @@ fun KidChatScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
+        if (target.type == ChatTargetType.CONTACT && roomStatusText != null) {
+            // Roomserver: Anmeldestatus und manueller Abruf der Beiträge
+            Surface(color = Color(0xFFF3E5F5), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = roomStatusText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF4A148C),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = onRefreshRoom,
+                        enabled = isConnected,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Text(tr("Roomserver aktualisieren"), fontSize = 12.sp)
+                    }
+                }
+            }
+        }
         if (target.type == ChatTargetType.CHANNEL) {
             Surface(
                 color = Color(0xFFE3F2FD),

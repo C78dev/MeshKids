@@ -102,7 +102,9 @@ data class ChatMessage(
     val isFromMe: Boolean,
     val deliveryStatus: DeliveryStatus = DeliveryStatus.SENDING,
     val expectedAckTags: List<Int> = emptyList(),
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    /** sender_timestamp (Sekunden) aus der Funknachricht, nur für eingehende Einzel-Nachrichten (Duplikat-Check). */
+    val senderTimestampSec: Long? = null
 )
 
 @SuppressLint("MissingPermission")
@@ -219,6 +221,8 @@ class MeshCoreBleManager(private val context: Context) {
         /** Übliches Standard-Gastpasswort von MeshCore-Roomservern. */
         const val DEFAULT_ROOM_GUEST_PASSWORD: String = "hello"
         const val ROOM_LOGIN_TIMEOUT_MS: Long = 45_000L
+        /** Abstand der Nachfrage nach wartenden Nachrichten, solange ein Roomserver angemeldet ist. */
+        const val ROOM_SYNC_POLL_MS: Long = 60_000L
         const val TXT_TYPE_SIGNED_PLAIN: Int = 2
         private const val TAG = "MeshCoreBleManager"
 
@@ -320,6 +324,9 @@ class MeshCoreBleManager(private val context: Context) {
     private val _roomLogin = MutableStateFlow<Map<String, RoomLoginInfo>>(emptyMap())
     val roomLogin: StateFlow<Map<String, RoomLoginInfo>> = _roomLogin
     private val roomLoginTimeoutJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private var roomSyncJob: Job? = null
+    private val roomPostCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val roomDuplicateCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     private val _discoveredDevices = MutableStateFlow<List<BluetoothDevice>>(emptyList())
     val discoveredDevices: StateFlow<List<BluetoothDevice>> = _discoveredDevices
@@ -577,6 +584,7 @@ class MeshCoreBleManager(private val context: Context) {
                 put("deliveryStatus", msg.deliveryStatus.name)
                 put("expectedAckTags", ackArr)
                 put("timestamp", msg.timestamp)
+                if (msg.senderTimestampSec != null) put("senderTimestampSec", msg.senderTimestampSec)
             }
             arr.put(obj)
         }
@@ -643,6 +651,7 @@ class MeshCoreBleManager(private val context: Context) {
                     if (legacyTag != 0) ackTags.add(legacyTag)
                 }
                 val timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+                val senderTimestampSec = if (obj.has("senderTimestampSec") && !obj.isNull("senderTimestampSec")) obj.optLong("senderTimestampSec") else null
                 parsed.add(
                     ChatMessage(
                         id = id,
@@ -653,7 +662,8 @@ class MeshCoreBleManager(private val context: Context) {
                         isFromMe = isFromMe,
                         deliveryStatus = normalizedStatus,
                         expectedAckTags = ackTags,
-                        timestamp = timestamp
+                        timestamp = timestamp,
+                        senderTimestampSec = senderTimestampSec
                     )
                 )
             }
@@ -1698,6 +1708,37 @@ class MeshCoreBleManager(private val context: Context) {
         enqueueCommand(byteArrayOf(MeshCoreCmd.GET_BATT_AND_STORAGE), expectsDeviceResponse = true)
     }
 
+    /** Fragt das Funkgerät nach der nächsten wartenden Nachricht (Roomserver-Beiträge kommen so an). */
+    private fun requestNextMessage() {
+        enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
+    }
+
+    /** Solange ein Roomserver angemeldet ist, regelmäßig nach wartenden Beiträgen fragen (verpasste Hinweise ausgleichen). */
+    private fun startRoomSyncPolling() {
+        roomSyncJob?.cancel()
+        roomSyncJob = scope.launch {
+            while (isActive && _isConnected.value) {
+                delay(ROOM_SYNC_POLL_MS)
+                if (!isActive || !_isConnected.value) break
+                if (_roomLogin.value.values.any { it.status == RoomLoginStatus.LOGGED_IN }) {
+                    Log.d(TAG, "Roomserver: regelmäßige Nachfrage nach wartenden Beiträgen")
+                    requestNextMessage()
+                }
+            }
+        }
+    }
+
+    /** Meldet sich erneut am Roomserver an und fragt wartende Beiträge ab (Button „Roomserver aktualisieren“). */
+    fun refreshRoomHistory(prefixHex: String) {
+        if (!hasRoomPassword(prefixHex)) {
+            setRoomLogin(prefixHex, RoomLoginStatus.FAILED, tr("Kein Passwort gespeichert"))
+            return
+        }
+        Log.i(TAG, "Roomserver $prefixHex: manueller Abruf (erneuter Login)")
+        loginToRoom(prefixHex)
+        requestNextMessage()
+    }
+
     private fun startBatteryPolling() {
         batteryPollJob?.cancel()
         batteryPollJob = scope.launch {
@@ -1729,6 +1770,7 @@ class MeshCoreBleManager(private val context: Context) {
         syncChannelsFromDevice()
         enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
         startBatteryPolling()
+        startRoomSyncPolling()
     }
 
     fun sendAdvertNow() {
@@ -1874,6 +1916,8 @@ class MeshCoreBleManager(private val context: Context) {
         if (success) {
             Log.i(TAG, "Roomserver $prefixHex: Login erfolgreich (Rechte-Byte=0x%02X)".format(frame[1].toInt() and 0xFF))
             setRoomLogin(prefixHex, RoomLoginStatus.LOGGED_IN)
+            // Der Roomserver schickt jetzt seine Beiträge: sofort abholen
+            requestNextMessage()
         } else {
             Log.w(TAG, "Roomserver $prefixHex: Login abgelehnt")
             setRoomLogin(prefixHex, RoomLoginStatus.FAILED, tr("Passwort falsch oder Zugang abgelehnt"))
@@ -2051,7 +2095,7 @@ class MeshCoreBleManager(private val context: Context) {
     }
 
     fun setKidNodeName(name: String) {
-        val cleanName = sanitizeText(name).take(31)
+        val cleanName = sanitizeText(name).takeUtf8Bytes(31)
         if (cleanName.isEmpty()) return
         prefs.edit().putString("device_node_name", cleanName).apply()
         _deviceNodeName.value = cleanName
@@ -2683,6 +2727,13 @@ class MeshCoreBleManager(private val context: Context) {
             }
             MeshCoreResp.NO_MORE_MESSAGES -> {
                 Log.v(TAG, "Keine weiteren Nachrichten im Funkgerät")
+                if (roomPostCounts.isNotEmpty() || roomDuplicateCounts.isNotEmpty()) {
+                    val neu = roomPostCounts.entries.joinToString { "${it.key}=${it.value}" }
+                    val doppelt = roomDuplicateCounts.entries.joinToString { "${it.key}=${it.value}" }
+                    Log.i(TAG, "Roomserver-Abruf: neue Beiträge [$neu], doppelte verworfen [$doppelt]")
+                    roomPostCounts.clear()
+                    roomDuplicateCounts.clear()
+                }
             }
             PUSH_LOGIN_SUCCESS -> handleRoomLoginResult(frame, true)
             PUSH_LOGIN_FAIL -> handleRoomLoginResult(frame, false)
@@ -2693,19 +2744,31 @@ class MeshCoreBleManager(private val context: Context) {
                 handleRepeaterRxEcho(frame)
             }
             MeshCoreResp.SELF_INFO -> {
-                val nameOffset = if (frame.size > 58) 58 else 53
-                if (frame.size > nameOffset) {
-                    val nameBytes = frame.copyOfRange(nameOffset, frame.size)
-                    val decoded = decodeCleanUtf8(nameBytes).take(31)
+                // Layout (MyMesh.cpp, RESP_CODE_SELF_INFO): [0]=Opcode, [1]=Typ, [2]=TX-Power, [3]=Max-TX,
+                // [4..35]=Public Key (32 Byte), danach Position, Flags, Radio-Parameter bis [57], ab [58] der Name.
+                if (frame.size >= 36) {
+                    val pubKeyHex = frame.copyOfRange(4, 36).joinToString("") { "%02x".format(it) }
+                    val storedPubKeyHex = prefs.getString("device_pubkey_hex", null)
+                    prefs.edit().putString("device_pubkey_hex", pubKeyHex).apply()
+                    // Nur ein anderer Public Key bedeutet ein anderes Gerät. Ein umbenannter Knoten behält seine Freigaben.
+                    // Ist noch keiner gespeichert (Update von älterer Version), wird nur gespeichert.
+                    if (storedPubKeyHex != null && storedPubKeyHex != pubKeyHex) {
+                        Log.i(TAG, "Anderer Public Key erkannt, Gerätedaten werden zurückgesetzt")
+                        // Kanalnummern gelten nur pro Gerät: Gruppenchat-Verlauf des bisherigen Geräts ablegen,
+                        // den des neuen Geräts (falls früher schon verbunden) wiederherstellen
+                        archiveChannelMessagesForNode("pk:$storedPubKeyHex")
+                        wipeNodeScopedData()
+                        restoreChannelMessagesForNode("pk:$pubKeyHex")
+                        syncContacts()
+                        syncChannelsFromDevice()
+                    }
+                }
+                if (frame.size > 58) {
+                    val nameBytes = frame.copyOfRange(58, frame.size)
+                    val decoded = decodeCleanUtf8(nameBytes)
                     if (decoded.isNotBlank()) {
-                        val previousName = _deviceNodeName.value
                         prefs.edit().putString("device_node_name", decoded).apply()
                         _deviceNodeName.value = decoded
-                        if (previousName != null && previousName.isNotBlank() && previousName != decoded) {
-                            wipeNodeScopedData()
-                            syncContacts()
-                            syncChannelsFromDevice()
-                        }
                     }
                 }
             }
@@ -2776,16 +2839,14 @@ class MeshCoreBleManager(private val context: Context) {
             MeshCoreResp.CONTACT_MSG_RECV -> {
                 if (frame.size > 13) {
                     val prefixHex = frame.copyOfRange(1, 7).joinToString("") { "%02x".format(it) }
-                    val tsMs = extractEpochMs(frame, 9)
-                    processIncomingContactText(prefixHex, frame[8].toInt() and 0xFF, frame.copyOfRange(13, frame.size), tsMs)
+                    processIncomingContactText(prefixHex, frame[8].toInt() and 0xFF, frame.copyOfRange(13, frame.size), extractSenderSec(frame, 9))
                 }
                 enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
             }
             MeshCoreResp.CONTACT_MSG_RECV_V3 -> {
                 if (frame.size > 16) {
                     val prefixHex = frame.copyOfRange(4, 10).joinToString("") { "%02x".format(it) }
-                    val tsMs = extractEpochMs(frame, 12)
-                    processIncomingContactText(prefixHex, frame[11].toInt() and 0xFF, frame.copyOfRange(16, frame.size), tsMs)
+                    processIncomingContactText(prefixHex, frame[11].toInt() and 0xFF, frame.copyOfRange(16, frame.size), extractSenderSec(frame, 12))
                 }
                 enqueueCommand(byteArrayOf(MeshCoreCmd.SYNC_NEXT_MESSAGE))
             }
@@ -2826,6 +2887,13 @@ class MeshCoreBleManager(private val context: Context) {
         return if (sec in 1_577_836_800L..4_102_444_800L) sec * 1000L else System.currentTimeMillis()
     }
 
+    /** sender_timestamp in Sekunden, oder null bei ungültigem Wert (dann kein Duplikat-Check). */
+    private fun extractSenderSec(frame: ByteArray, offset: Int): Long? {
+        if (offset < 0 || offset + 4 > frame.size) return null
+        val sec = ByteBuffer.wrap(frame, offset, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+        return if (sec in 1_577_836_800L..4_102_444_800L) sec else null
+    }
+
     private fun decodeCleanUtf8(bytes: ByteArray): String {
         val raw = String(bytes, Charsets.UTF_8).trimEnd('\u0000')
         return sanitizeText(raw)
@@ -2849,7 +2917,7 @@ class MeshCoreBleManager(private val context: Context) {
     }
 
     /** Roomserver-Beiträge (txt_type 2) tragen die ersten 4 Bytes des Autor-Schlüssels vor dem Text. */
-    private fun processIncomingContactText(prefixHex: String, txtType: Int, payload: ByteArray, tsMs: Long) {
+    private fun processIncomingContactText(prefixHex: String, txtType: Int, payload: ByteArray, senderTsSec: Long?) {
         var author: String? = null
         var body = payload
         if (txtType == TXT_TYPE_SIGNED_PLAIN && payload.size > 4) {
@@ -2859,25 +2927,39 @@ class MeshCoreBleManager(private val context: Context) {
             body = payload.copyOfRange(4, payload.size)
         }
         val text = decodeCleanUtf8(body)
-        if (text.isNotBlank()) addIncomingContactMessageIfAllowed(prefixHex, text, tsMs, author)
+        if (text.isNotBlank()) addIncomingContactMessageIfAllowed(prefixHex, text, senderTsSec, author)
     }
 
-    private fun addIncomingContactMessageIfAllowed(prefixHex: String, text: String, @Suppress("UNUSED_PARAMETER") msgTimestampMs: Long = System.currentTimeMillis(), authorName: String? = null) {
+    private fun addIncomingContactMessageIfAllowed(prefixHex: String, text: String, senderTsSec: Long? = null, authorName: String? = null) {
         val allowedSet = prefs.getStringSet("allowed_contacts", emptySet()) ?: emptySet()
         if (!allowedSet.contains(prefixHex)) return
 
         val senderDisplay = _contacts.value.firstOrNull { it.pubKeyPrefixHex == prefixHex }?.displayName
         val receivedTs = System.currentTimeMillis()
         val resolvedTitle = senderDisplay?.takeIf { it.isNotBlank() } ?: tr("Kontakt {0}", prefixHex)
+        val senderName = authorName ?: senderDisplay
+        var duplicate = false
         updateMessages { list ->
-            list + ChatMessage(
+            // Sender wiederholen DMs mit anderem Attempt-Byte; die Firmware stellt jede Kopie einzeln zu
+            duplicate = isDuplicateIncomingDm(list, prefixHex, senderTsSec, text, senderName)
+            if (duplicate) list else list + ChatMessage(
                 targetId = prefixHex,
-                senderName = authorName ?: senderDisplay,
+                senderName = senderName,
                 text = text,
                 isFromMe = false,
                 deliveryStatus = DeliveryStatus.DELIVERED,
-                timestamp = receivedTs
+                timestamp = receivedTs,
+                senderTimestampSec = senderTsSec
             )
+        }
+        if (duplicate) {
+            Log.d(TAG, "Doppelte eingehende Nachricht von $prefixHex verworfen")
+            if (authorName != null) roomDuplicateCounts.merge(prefixHex, 1) { a, b -> a + b }
+            return
+        }
+        if (authorName != null) {
+            roomPostCounts.merge(prefixHex, 1) { a, b -> a + b }
+            Log.d(TAG, "Roomserver-Beitrag von $authorName in $prefixHex (Server-Zeit ${senderTsSec ?: "?"})")
         }
         markTargetUnreadAndPlaySound(prefixHex, resolvedTitle, text)
     }
