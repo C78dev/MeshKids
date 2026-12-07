@@ -39,6 +39,8 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -1029,6 +1031,7 @@ fun KidChatScreen(
                     msg.deliveryStatus == DeliveryStatus.GROUP_REPEATER_HEARD
                 val bubbleColor = when {
                     !msg.isFromMe -> Color.White
+                    msg.deliveryStatus == DeliveryStatus.FAILED -> redPendingOrFailedColor
                     msg.deliveryStatus == DeliveryStatus.GROUP_REPEATER_HEARD -> greenDeliveredColor
                     msg.deliveryStatus == DeliveryStatus.GROUP_WAITING_REPEATER -> Color(0xFFEF6C00)
                     isGroupMsg -> blueGroupColor
@@ -1041,6 +1044,7 @@ fun KidChatScreen(
                 val canReplyInGroup = !msg.isFromMe && target.type == ChatTargetType.CHANNEL
 
                 val statusLabel = when {
+                    msg.deliveryStatus == DeliveryStatus.FAILED && target.type == ChatTargetType.CHANNEL -> tr("Nicht gesendet")
                     msg.deliveryStatus == DeliveryStatus.GROUP_REPEATER_HEARD -> tr("Mesh aktiv")
                     msg.deliveryStatus == DeliveryStatus.GROUP_WAITING_REPEATER -> tr("Sende / warte auf Repeater...")
                     isGroupMsg -> tr("Gesendet (Gruppe)")
@@ -1050,6 +1054,7 @@ fun KidChatScreen(
                     else -> tr("Warte auf Zustellbestätigung...")
                 }
                 val statusColor = when {
+                    msg.deliveryStatus == DeliveryStatus.FAILED -> redPendingOrFailedColor
                     msg.deliveryStatus == DeliveryStatus.GROUP_REPEATER_HEARD -> greenDeliveredColor
                     msg.deliveryStatus == DeliveryStatus.GROUP_WAITING_REPEATER -> Color(0xFFEF6C00)
                     isGroupMsg -> blueGroupColor
@@ -1229,6 +1234,8 @@ fun AdminPinDialog(
     var isProcessingPin by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var lockoutSeconds by remember { mutableLongStateOf(pinManager.remainingLockoutSeconds()) }
+    // Augen-Symbol: Eingabe im Klartext anzeigen
+    var showPin by remember { mutableStateOf(false) }
 
     LaunchedEffect(lockoutSeconds) {
         if (lockoutSeconds > 0L) {
@@ -1260,6 +1267,7 @@ fun AdminPinDialog(
                     confirmSetupPin = enteredPin
                     enteredPin = ""
                     setupStepConfirm = true
+                    showPin = false
                     errorMessage = tr("Bitte die neue Admin-PIN zur Bestätigung erneut eingeben.")
                 }
             } else {
@@ -1374,13 +1382,27 @@ fun AdminPinDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (enteredPin.isEmpty()) "••••" else "•".repeat(enteredPin.length),
+                            text = when {
+                                enteredPin.isEmpty() -> "••••"
+                                showPin -> enteredPin
+                                else -> "•".repeat(enteredPin.length)
+                            },
                             fontSize = 22.sp,
                             letterSpacing = 4.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (enteredPin.isEmpty()) Color.LightGray else Color.Black,
                             maxLines = 1
                         )
+                        IconButton(
+                            onClick = { showPin = !showPin },
+                            modifier = Modifier.align(Alignment.CenterEnd)
+                        ) {
+                            Icon(
+                                imageVector = if (showPin) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (showPin) tr("PIN verbergen") else tr("PIN anzeigen"),
+                                tint = Color.Gray
+                            )
+                        }
                     }
                 }
                 if (errorMessage != null) {
@@ -2567,6 +2589,16 @@ fun AdminSettingsScreen(
             item {
                 HorizontalDivider()
                 Spacer(modifier = Modifier.height(8.dp))
+                var showNewPin by remember { mutableStateOf(false) }
+                val pinEyeIcon: @Composable () -> Unit = {
+                    IconButton(onClick = { showNewPin = !showNewPin }) {
+                        Icon(
+                            imageVector = if (showNewPin) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (showNewPin) tr("PIN verbergen") else tr("PIN anzeigen"),
+                            tint = Color.Gray
+                        )
+                    }
+                }
                 Text(tr("5. Admin-PIN ändern"), fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(6.dp))
                 CompactTextField(
@@ -2575,9 +2607,10 @@ fun AdminSettingsScreen(
                         newPin = raw.filter { it in '0'..'9' }.take(AdminPinManager.MAX_PIN_LENGTH)
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showNewPin) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     label = { Text(tr("Neue PIN (4–12 Ziffern)")) },
+                    trailingIcon = pinEyeIcon,
                     singleLine = true
                 )
                 Spacer(modifier = Modifier.height(6.dp))
@@ -2587,9 +2620,10 @@ fun AdminSettingsScreen(
                         confirmNewPin = raw.filter { it in '0'..'9' }.take(AdminPinManager.MAX_PIN_LENGTH)
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showNewPin) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     label = { Text(tr("Neue PIN wiederholen")) },
+                    trailingIcon = pinEyeIcon,
                     singleLine = true
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -2691,7 +2725,42 @@ fun AdminSettingsScreen(
                 Spacer(modifier = Modifier.height(16.dp))
                 HorizontalDivider()
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("7. Sprache / Language", fontWeight = FontWeight.Bold)
+                val retrySec by bleManager.retryIntervalSec.collectAsState()
+                var retryInput by rememberSaveable(retrySec) { mutableStateOf(retrySec.toString()) }
+                Text(tr("7. Sendewiederholungen"), fontWeight = FontWeight.Bold)
+                Text(
+                    tr("Abstand zwischen den automatischen Wiederholungen einer nicht bestätigten Einzelnachricht (10–120 Sekunden). Kontakte: 3 Versuche, Roomserver: 6 Versuche."),
+                    fontSize = 13.sp,
+                    color = Color.Gray
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                CompactTextField(
+                    value = retryInput,
+                    onValueChange = { raw -> retryInput = raw.filter { it in '0'..'9' }.take(3) },
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    label = { Text(tr("Abstand in Sekunden")) },
+                    singleLine = true
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Button(
+                    onClick = {
+                        val value = retryInput.toIntOrNull()
+                        if (value == null || value < MeshCoreBleManager.MIN_RETRY_INTERVAL_SEC || value > MeshCoreBleManager.MAX_RETRY_INTERVAL_SEC) {
+                            infoBanner = tr("Bitte eine Zahl zwischen {0} und {1} eingeben.", MeshCoreBleManager.MIN_RETRY_INTERVAL_SEC, MeshCoreBleManager.MAX_RETRY_INTERVAL_SEC)
+                        } else {
+                            bleManager.setRetryIntervalSec(value)
+                            infoBanner = tr("Wiederholungsabstand gespeichert: {0} Sekunden.", value)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(tr("Speichern"))
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                HorizontalDivider()
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("8. Sprache / Language", fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(6.dp))
                 LanguageChooser()
                 Spacer(modifier = Modifier.height(16.dp))
@@ -2833,6 +2902,7 @@ fun CompactTextField(
     singleLine: Boolean = false,
     label: (@Composable () -> Unit)? = null,
     placeholder: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
     visualTransformation: androidx.compose.ui.text.input.VisualTransformation =
         androidx.compose.ui.text.input.VisualTransformation.None,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
@@ -2869,6 +2939,7 @@ fun CompactTextField(
                 interactionSource = interactionSource,
                 label = label,
                 placeholder = styledPlaceholder,
+                trailingIcon = trailingIcon,
                 colors = colors,
                 contentPadding = PaddingValues(horizontal = ADMIN_FIELD_PADDING, vertical = ADMIN_FIELD_PADDING)
             )
