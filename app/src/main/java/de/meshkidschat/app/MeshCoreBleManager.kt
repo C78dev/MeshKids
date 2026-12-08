@@ -118,6 +118,8 @@ class MeshCoreBleManager(private val context: Context) {
         const val MAX_SEND_ATTEMPTS: Int = 3
         /** Sendeversuche für Nachrichten an einen Roomserver. */
         const val MAX_SEND_ATTEMPTS_ROOM: Int = 6
+        // Obergrenze für est_timeout aus CODE_SENT, falls das Funkgerät Unsinn meldet
+        const val MAX_ESTIMATED_ACK_TIMEOUT_MS: Long = 300_000L
         /** Das Protokoll hat nur 2 Bit für den Versuchszähler (0..3). */
         const val MAX_ATTEMPT_FLAG_VALUE: Int = 3
         const val GROUP_REPEATER_WAIT_MS: Long = 30_000L
@@ -290,6 +292,8 @@ class MeshCoreBleManager(private val context: Context) {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val activeSendJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    // Geschätzte ACK-Wartezeit je Direktnachricht laut Funkgerät (est_timeout aus CODE_SENT, ms)
+    private val estimatedAckTimeoutMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val pendingGroupEchoes = java.util.concurrent.ConcurrentHashMap<String, PendingGroupEcho>()
     @Volatile
     private var lastChannelTxScheduledAtMs: Long = 0L
@@ -604,13 +608,27 @@ class MeshCoreBleManager(private val context: Context) {
         scope.launch {
             delay(500)
             persistPending.set(false)
-            persistMessagesNow(_messages.value)
+            persistCurrentMessages()
         }
     }
 
     /** Schreibt den Chatverlauf sofort (z. B. beim Beenden des Dienstes). */
     fun flushMessagesToDisk() {
-        persistMessagesNow(_messages.value)
+        persistCurrentMessages()
+    }
+
+    /**
+     * Schreibt den aktuellen Verlauf. Der Stand wird erst unter dem Lock gelesen, damit ein
+     * langsamerer Schreibvorgang mit älterem Stand keinen neueren überschreibt.
+     */
+    private fun persistCurrentMessages() {
+        try {
+            synchronized(persistLock) {
+                writeTextAtomically(dataFile(CHAT_HISTORY_FILE), messagesToJson(_messages.value))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Chatverlauf konnte nicht gespeichert werden", e)
+        }
     }
 
     private fun dataFile(name: String): java.io.File = java.io.File(context.filesDir, name)
@@ -2351,7 +2369,7 @@ class MeshCoreBleManager(private val context: Context) {
                 val job = scope.launch {
                     try {
                         for (attempt in 2..maxAttempts) {
-                            delay(retryIntervalMs())
+                            waitBeforeNextAttempt(msgId)
                             val currentMsg = _messages.value.firstOrNull { it.id == msgId }
                             if (currentMsg == null || currentMsg.deliveryStatus != DeliveryStatus.SENDING) {
                                 return@launch
@@ -2363,7 +2381,7 @@ class MeshCoreBleManager(private val context: Context) {
                             )
                         }
 
-                        delay(retryIntervalMs())
+                        waitBeforeNextAttempt(msgId)
                         updateMessages { list ->
                             list.map { m ->
                                 if (m.id == msgId && m.deliveryStatus == DeliveryStatus.SENDING) {
@@ -2373,6 +2391,7 @@ class MeshCoreBleManager(private val context: Context) {
                         }
                     } finally {
                         activeSendJobs.remove(msgId)
+                        estimatedAckTimeoutMs.remove(msgId)
                     }
                 }
                 activeSendJobs[msgId] = job
@@ -2419,6 +2438,7 @@ class MeshCoreBleManager(private val context: Context) {
 
                 activeSendJobs[msgId]?.cancel()
                 val job = scope.launch {
+                    var scopeResetQueued = false
                     try {
                         if (initialPacingDelayMs > 0L) {
                             delay(initialPacingDelayMs)
@@ -2431,6 +2451,7 @@ class MeshCoreBleManager(private val context: Context) {
                         enqueueCommand(buildChannelPacket(txEpochSec), expectsDeviceResponse = true, channelMsgId = msgId)
                         if (usedScopedFlood) {
                             enqueueCommand(buildFloodScopePacket(""), expectsDeviceResponse = true)
+                            scopeResetQueued = true
                         }
 
                         delay(GROUP_REPEATER_WAIT_MS)
@@ -2442,7 +2463,8 @@ class MeshCoreBleManager(private val context: Context) {
                             }
                         }
                     } finally {
-                        if (channel.regionScope.isNotBlank()) {
+                        // Nur nachholen, wenn der Job vor dem Reset abgebrochen wurde
+                        if (channel.regionScope.isNotBlank() && !scopeResetQueued) {
                             enqueueCommand(buildFloodScopePacket(""), expectsDeviceResponse = true)
                         }
                         pendingGroupEchoes.remove(msgId)
@@ -2478,6 +2500,30 @@ class MeshCoreBleManager(private val context: Context) {
                 } else m
             }
         }
+    }
+
+    /** Merkt sich est_timeout aus CODE_SENT ([6..9], uint32 LE, ms) für die beantwortete Direktnachricht. */
+    private fun rememberEstimatedAckTimeout(frame: ByteArray, answeredCmd: QueuedCommand?) {
+        if (frame.size < 10) return
+        if (answeredCmd == null || answeredCmd.data.isEmpty() || answeredCmd.data[0] != MeshCoreCmd.SEND_TXT_MSG) return
+        val msgId = answeredCmd.directMsgId ?: return
+        val estMs = ByteBuffer.wrap(frame, 6, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+        val clamped = estMs.coerceAtMost(MAX_ESTIMATED_ACK_TIMEOUT_MS)
+        if (_messages.value.any { it.id == msgId && it.deliveryStatus == DeliveryStatus.SENDING }) {
+            estimatedAckTimeoutMs[msgId] = clamped
+        }
+        Log.d(TAG, "CODE_SENT: geschätzte ACK-Wartezeit $estMs ms für $msgId")
+    }
+
+    /**
+     * Wartet vor der nächsten Wiederholung den eingestellten Abstand, mindestens aber so lange,
+     * wie das Funkgerät für den ACK schätzt (z. B. Flood über mehrere Hops).
+     */
+    private suspend fun waitBeforeNextAttempt(msgId: String) {
+        val intervalMs = retryIntervalMs()
+        delay(intervalMs)
+        val estMs = estimatedAckTimeoutMs[msgId] ?: return
+        if (estMs > intervalMs) delay(estMs - intervalMs)
     }
 
     private fun markDirectMessageDelivered(ackTag: Int?) {
@@ -2915,6 +2961,7 @@ class MeshCoreBleManager(private val context: Context) {
         if (frame.isEmpty()) return
         val opcode = frame[0]
         val answeredCmd = releaseCommandLockAndContinue(opcode)
+        if (opcode == MeshCoreResp.CODE_SENT) rememberEstimatedAckTimeout(frame, answeredCmd)
         when (opcode) {
             MeshCoreResp.CODE_SENT -> {
                 assignExpectedAckFromSentResponse(frame)
