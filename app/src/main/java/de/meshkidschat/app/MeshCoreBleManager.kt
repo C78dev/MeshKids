@@ -1229,7 +1229,6 @@ class MeshCoreBleManager(private val context: Context) {
         setManualDisconnectPersisted(false)
         MeshCoreForegroundService.startService(context)
         disconnectWifiQuietly(cancelReaderJob = true)
-        prepareForNodeSwitch("WIFI:${targetHost.lowercase()}:$safePort")
         wifiConnecting = true
         _isConnected.value = false
         _connectionState.value = tr("WLAN verbinde ({0}:{1})...", targetHost, safePort)
@@ -1549,7 +1548,6 @@ class MeshCoreBleManager(private val context: Context) {
         connectAttemptStartedAtMs = System.currentTimeMillis()
         _connectionState.value = tr("Verbinde...")
         prefs.edit().putString("saved_mac", device.address).apply()
-        prepareForNodeSwitch("BLE:${device.address.uppercase()}")
         scope.launch(Dispatchers.Main) {
             try {
                 bluetoothGatt?.close()
@@ -1816,21 +1814,6 @@ class MeshCoreBleManager(private val context: Context) {
             Log.i(TAG, "Stelle ${restored.size} Gruppenchat-Nachrichten für $nodeKey wieder her")
             updateMessages { list -> list + restored }
         }
-    }
-
-    private fun prepareForNodeSwitch(newNodeKey: String) {
-        val persistedNodeKey = prefs.getString("last_connected_node_key", null)
-        val effectivePrevious = lastConnectedNodeKey ?: persistedNodeKey
-        if (effectivePrevious != null && effectivePrevious != newNodeKey) {
-            Log.i(TAG, "Gerätewechsel erkannt: $effectivePrevious -> $newNodeKey")
-            // Gruppenchat-Nachrichten (Kanal-Nummern gelten nur pro Gerät) beim alten Gerät ablegen,
-            // damit sie nicht im Kanal mit gleicher Nummer des neuen Geräts erscheinen.
-            archiveChannelMessagesForNode(effectivePrevious)
-            wipeNodeScopedData()
-            restoreChannelMessagesForNode(newNodeKey)
-        }
-        lastConnectedNodeKey = newNodeKey
-        prefs.edit().putString("last_connected_node_key", newNodeKey).apply()
     }
 
     fun requestDeviceBattery() {
@@ -2455,9 +2438,6 @@ class MeshCoreBleManager(private val context: Context) {
     }
 
     @Volatile
-    private var lastConnectedNodeKey: String? = null
-
-    @Volatile
     private var lastSentDirectMsgId: String? = null
 
     private fun assignExpectedAckFromSentResponse(frame: ByteArray) {
@@ -2965,7 +2945,8 @@ class MeshCoreBleManager(private val context: Context) {
                     val pubKeyHex = frame.copyOfRange(4, 36).joinToString("") { "%02x".format(it) }
                     val storedPubKeyHex = prefs.getString("device_pubkey_hex", null)
                     prefs.edit().putString("device_pubkey_hex", pubKeyHex).apply()
-                    // Nur ein anderer Public Key bedeutet ein anderes Gerät. Ein umbenannter Knoten behält seine Freigaben.
+                    // Nur ein anderer Public Key bedeutet ein anderes Gerät. Ein umbenannter Knoten behält seine Freigaben,
+                    // ebenso ein Wechsel der Verbindungsart (BLE <-> WLAN) oder der Adresse (IP <-> DynDNS).
                     // Ist noch keiner gespeichert (Update von älterer Version), wird nur gespeichert.
                     if (storedPubKeyHex != null && storedPubKeyHex != pubKeyHex) {
                         Log.i(TAG, "Anderer Public Key erkannt, Gerätedaten werden zurückgesetzt")
