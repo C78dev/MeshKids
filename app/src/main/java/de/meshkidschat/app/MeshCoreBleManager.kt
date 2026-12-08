@@ -2460,12 +2460,20 @@ class MeshCoreBleManager(private val context: Context) {
     @Volatile
     private var lastSentDirectMsgId: String? = null
 
-    private fun assignExpectedAckFromSentResponse(frame: ByteArray) {
+    /**
+     * Ordnet den erwarteten ACK aus CODE_SENT der Direktnachricht zu, zu der die Antwort gehört.
+     * [answeredCmd] ist der Befehl, den [releaseCommandLockAndContinue] freigegeben hat. Nicht über
+     * [lastSentDirectMsgId] gehen: Beim Freigeben wird schon der nächste Befehl geschrieben und die
+     * Variable überschrieben (sie dient nur noch der Diagnose im Log).
+     * CODE_SENT von SEND_LOGIN (Roomserver-Anmeldung) gehört zu keiner Nachricht.
+     */
+    private fun assignExpectedAckFromSentResponse(frame: ByteArray, answeredCmd: QueuedCommand?) {
         // MeshCoreResp.CODE_SENT (0x06): [0]=0x06, [1]=isFlood, [2..5]=expected_ack (uint32 LE), [6..9]=est_timeout
         if (frame.size < 6) return
+        if (answeredCmd == null || answeredCmd.data.isEmpty() || answeredCmd.data[0] != MeshCoreCmd.SEND_TXT_MSG) return
         val expectedAck = ByteBuffer.wrap(frame, 2, 4).order(ByteOrder.LITTLE_ENDIAN).int
-        val msgId = lastSentDirectMsgId ?: return
-        Log.d(TAG, "CODE_SENT: flood=${frame[1].toInt() and 0xFF}, erwarteter ACK=0x%08X, Nachricht=$msgId".format(expectedAck))
+        val msgId = answeredCmd.directMsgId ?: return
+        Log.d(TAG, "CODE_SENT: flood=${frame[1].toInt() and 0xFF}, erwarteter ACK=0x%08X, Nachricht=$msgId (zuletzt geschrieben: $lastSentDirectMsgId)".format(expectedAck))
         updateMessages { list ->
             list.map { m ->
                 if (m.id == msgId && m.isFromMe && m.deliveryStatus == DeliveryStatus.SENDING) {
@@ -2917,7 +2925,7 @@ class MeshCoreBleManager(private val context: Context) {
         val answeredCmd = releaseCommandLockAndContinue(opcode)
         when (opcode) {
             MeshCoreResp.CODE_SENT -> {
-                assignExpectedAckFromSentResponse(frame)
+                assignExpectedAckFromSentResponse(frame, answeredCmd)
             }
             MeshCoreResp.BATT_AND_STORAGE -> {
                 applyBatteryVoltageFromBytes(frame, 1)
