@@ -2268,21 +2268,51 @@ fun AdminSettingsScreen(
             }
 
             items(manualGroupAliases.entries.toList(), key = { "manual_${it.key}" }) { entry ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                val manualAvatarCtx = androidx.compose.ui.platform.LocalContext.current
+                val currentManualAvatar = AvatarSelectionManager.getContactAvatar(
+                    contactKey = entry.key,
+                    fallbackName = entry.value.ifBlank { entry.key },
+                    isGroup = false
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(text = entry.value, fontWeight = FontWeight.SemiBold)
-                        Text(text = tr("Chat-Name: {0}", entry.key), fontSize = 12.sp, color = Color.Gray)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ComicAvatarBadge(option = currentManualAvatar, modifier = Modifier.size(34.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = entry.value, fontWeight = FontWeight.SemiBold)
+                                Text(text = tr("Chat-Name: {0}", entry.key), fontSize = 12.sp, color = Color.Gray)
+                            }
+                        }
+                        TextButton(onClick = {
+                            bleManager.removeManualGroupAlias(entry.key)
+                            infoBanner = tr("Gruppen-Alias für '{0}' entfernt.", entry.key)
+                        }) {
+                            Text(tr("Löschen"))
+                        }
                     }
-                    TextButton(onClick = {
-                        bleManager.removeManualGroupAlias(entry.key)
-                        infoBanner = tr("Gruppen-Alias für '{0}' entfernt.", entry.key)
-                    }) {
-                        Text(tr("Löschen"))
-                    }
+                    AvatarPickerRow(
+                        selectedOption = currentManualAvatar,
+                        allowAutoDefault = true,
+                        onSelectOption = { opt ->
+                            AvatarSelectionManager.setContactAvatar(manualAvatarCtx, entry.key, opt?.id)
+                            infoBanner = if (opt != null) {
+                                tr("Avatar '{0}' für '{1}' gespeichert.", opt.label, entry.value)
+                            } else {
+                                tr("Automatischer Avatar für '{0}' aktiviert.", entry.value)
+                            }
+                        }
+                    )
                 }
             }
 
