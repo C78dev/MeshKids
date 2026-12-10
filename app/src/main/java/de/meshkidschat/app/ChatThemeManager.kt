@@ -589,9 +589,55 @@ fun ComicAvatarBadge(
                     drawFaceDetails(cx, cy, r, outline, glasses = false)
                 }
                 ComicAvatarOption.Kind.SENIOR_GLASSES -> {
-                    drawArc(option.secondaryColor, 180f, 180f, true, Offset(cx - r * 1.02f, cy - r * 1.02f), Size(r * 2.04f, r * 1.05f))
+                    val greyHairLight = Color(0xFFB0BEC5)
+                    val greyHairMid = Color(0xFF8D99A6)
+                    val greyHairDark = Color(0xFF6C7A89)
+                    // Hochgesteckter Dutt oben mittig
+                    drawCircle(color = greyHairMid, radius = r * 0.44f, center = Offset(cx, cy - r * 1.15f))
+                    drawCircle(color = outline, radius = r * 0.44f, center = Offset(cx, cy - r * 1.15f), style = Stroke(width = strokeThin))
+                    // Graue Haarkrone und seitliche Haarsträhnen
+                    drawArc(
+                        color = greyHairLight,
+                        startAngle = 165f,
+                        sweepAngle = 210f,
+                        useCenter = true,
+                        topLeft = Offset(cx - r * 1.14f, cy - r * 1.12f),
+                        size = Size(r * 2.28f, r * 1.45f)
+                    )
+                    drawArc(
+                        color = outline,
+                        startAngle = 165f,
+                        sweepAngle = 210f,
+                        useCenter = true,
+                        topLeft = Offset(cx - r * 1.14f, cy - r * 1.12f),
+                        size = Size(r * 2.28f, r * 1.45f),
+                        style = Stroke(width = strokeThin)
+                    )
                     drawCircle(color = option.primaryColor, radius = r, center = Offset(cx, cy))
                     drawCircle(color = outline, radius = r, center = Offset(cx, cy), style = Stroke(width = strokeThin))
+                    // Grauer Ponybogen oben auf der Stirn
+                    drawArc(
+                        color = greyHairDark,
+                        startAngle = 185f,
+                        sweepAngle = 170f,
+                        useCenter = true,
+                        topLeft = Offset(cx - r * 0.96f, cy - r * 1.02f),
+                        size = Size(r * 1.92f, r * 0.85f)
+                    )
+                    drawArc(
+                        color = outline,
+                        startAngle = 185f,
+                        sweepAngle = 170f,
+                        useCenter = true,
+                        topLeft = Offset(cx - r * 0.96f, cy - r * 1.02f),
+                        size = Size(r * 1.92f, r * 0.85f),
+                        style = Stroke(width = strokeThin)
+                    )
+                    // Seitliche graue Haarsträhnen neben dem Gesicht
+                    for (side in listOf(-1f, 1f)) {
+                        drawCircle(color = greyHairMid, radius = r * 0.24f, center = Offset(cx + side * r * 0.95f, cy - r * 0.05f))
+                        drawCircle(color = outline, radius = r * 0.24f, center = Offset(cx + side * r * 0.95f, cy - r * 0.05f), style = Stroke(width = strokeThin))
+                    }
                     drawFaceDetails(cx, cy, r, outline, glasses = true)
                 }
                 ComicAvatarOption.Kind.FOX -> {
@@ -756,57 +802,33 @@ fun AvatarPickerRow(
     onSelectOption: (ComicAvatarOption?) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var category by remember { mutableStateOf(AvatarCategory.ALL) }
-    val filtered = remember(category) {
-        when (category) {
-            AvatarCategory.ALL -> ComicAvatarOption.entries
-            AvatarCategory.PEOPLE -> ComicAvatarOption.entries.filter { it.category == AvatarCategory.PEOPLE }
-            AvatarCategory.ANIMALS -> ComicAvatarOption.entries.filter { it.category == AvatarCategory.ANIMALS }
-        }
-    }
-
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            AvatarCategory.entries.forEach { cat ->
-                FilterChip(
-                    selected = category == cat,
-                    onClick = { category = cat },
-                    label = { Text(tr(cat.label), fontSize = 11.sp) }
+    LazyRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(ComicAvatarOption.entries, key = { it.id }) { opt ->
+            val isSelected = selectedOption?.id == opt.id
+            Surface(
+                onClick = { onSelectOption(opt) },
+                shape = RoundedCornerShape(10.dp),
+                color = if (isSelected) opt.bgColor.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                border = BorderStroke(
+                    width = if (isSelected) 2.dp else 1.dp,
+                    color = if (isSelected) opt.borderColor else Color(0xFFBDBDBD)
                 )
-            }
-            if (allowAutoDefault) {
-                FilterChip(
-                    selected = selectedOption == null,
-                    onClick = { onSelectOption(null) },
-                    label = { Text(tr("Auto"), fontSize = 11.sp) }
-                )
-            }
-        }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(filtered, key = { it.id }) { opt ->
-                val isSelected = selectedOption?.id == opt.id
-                Surface(
-                    onClick = { onSelectOption(opt) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isSelected) opt.bgColor.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                    border = BorderStroke(
-                        width = if (isSelected) 2.dp else 1.dp,
-                        color = if (isSelected) opt.borderColor else Color(0xFFBDBDBD)
-                    )
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        ComicAvatarBadge(option = opt, modifier = Modifier.size(34.dp))
-                        Text(
-                            text = tr(opt.label),
-                            fontSize = 10.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                            maxLines = 1
-                        )
-                    }
+                    ComicAvatarBadge(option = opt, modifier = Modifier.size(34.dp))
+                    Text(
+                        text = tr(opt.label),
+                        fontSize = 10.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1
+                    )
                 }
             }
         }

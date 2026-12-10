@@ -1102,13 +1102,38 @@ fun KidChatScreen(
                     verticalAlignment = Alignment.Bottom
                 ) {
                     if (!msg.isFromMe) {
-                        ComicSenderAvatar(
-                            senderKey = msg.senderName?.takeIf { it.isNotBlank() } ?: target.title.ifBlank { target.id },
-                            isGroup = target.type == ChatTargetType.CHANNEL,
-                            isSelf = false,
-                            theme = activeTheme,
-                            modifier = Modifier.padding(end = 8.dp, bottom = 2.dp)
-                        )
+                        val isChannelMsg = target.type == ChatTargetType.CHANNEL
+                        val resolvedGroupAvatar = if (isChannelMsg) {
+                            val displaySender = msg.senderName?.trim().orEmpty()
+                            val rawSender = msg.rawSenderName?.trim().orEmpty()
+                            val matchedManualKey = bleManager.manualGroupAliases.value.entries.firstOrNull { (_, aliasVal) ->
+                                displaySender.isNotEmpty() && aliasVal.trim().equals(displaySender, ignoreCase = true)
+                            }?.key
+                            val candidateKeys = listOfNotNull(
+                                matchedManualKey?.takeIf { it.isNotBlank() },
+                                rawSender.takeIf { it.isNotBlank() },
+                                displaySender.takeIf { it.isNotBlank() }
+                            ).distinct()
+                            val fallbackLabel = displaySender.ifBlank { rawSender.ifBlank { target.title.ifBlank { target.id } } }
+                            candidateKeys.firstNotNullOfOrNull { key ->
+                                val normKey = key.trim().lowercase()
+                                val savedId = AvatarSelectionManager.contactAvatarsMap[normKey]
+                                    ?: AvatarSelectionManager.contactAvatarsMap[key.trim()]
+                                ComicAvatarOption.fromId(savedId)
+                            } ?: ComicAvatarOption.defaultForKey(fallbackLabel, isGroup = false, isSelf = false)
+                        } else {
+                            AvatarSelectionManager.getContactAvatar(
+                                contactKey = msg.senderName?.takeIf { it.isNotBlank() } ?: target.title.ifBlank { target.id },
+                                fallbackName = target.title.ifBlank { target.id },
+                                isGroup = false
+                            )
+                        }
+                        if (activeTheme != ChatTheme.CLASSIC) {
+                            ComicAvatarBadge(
+                                option = resolvedGroupAvatar,
+                                modifier = Modifier.padding(end = 8.dp, bottom = 2.dp)
+                            )
+                        }
                     }
                     Column(horizontalAlignment = if (msg.isFromMe) Alignment.End else Alignment.Start) {
                         if (!msg.isFromMe && target.type == ChatTargetType.CHANNEL && !msg.senderName.isNullOrBlank()) {
@@ -2180,8 +2205,7 @@ fun AdminSettingsScreen(
                                     Text(tr("Kontakt-Avatar"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.DarkGray)
                                     AvatarPickerRow(
                                         selectedOption = currentContactAvatar,
-                                        allowAutoDefault = true,
-                                        onSelectOption = { opt ->
+                                                        onSelectOption = { opt ->
                                             AvatarSelectionManager.setContactAvatar(contactAvatarCtx, contact.pubKeyPrefixHex, opt?.id)
                                             infoBanner = if (opt != null) {
                                                 tr("Avatar '{0}' für Kontakt gespeichert.", opt.label)
@@ -2303,7 +2327,6 @@ fun AdminSettingsScreen(
                     }
                     AvatarPickerRow(
                         selectedOption = currentManualAvatar,
-                        allowAutoDefault = true,
                         onSelectOption = { opt ->
                             AvatarSelectionManager.setContactAvatar(manualAvatarCtx, entry.key, opt?.id)
                             infoBanner = if (opt != null) {

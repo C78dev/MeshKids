@@ -3219,26 +3219,61 @@ class MeshCoreBleManager(private val context: Context) {
         markTargetUnreadAndPlaySound(prefixHex, resolvedTitle, text)
     }
 
-    private fun addIncomingChannelMessageIfAllowed(channelIndex: Int, rawText: String, @Suppress("UNUSED_PARAMETER") msgTimestampMs: Long = System.currentTimeMillis()) {
+    private fun addIncomingChannelMessageIfAllowed(channelIndex: Int, rawText: String, msgTimestampMs: Long = System.currentTimeMillis()) {
         val allowedSet = prefs.getStringSet("allowed_channels", emptySet()) ?: emptySet()
         if (!allowedSet.contains(channelIndex.toString())) return
 
         val (rawSender, sender, body) = resolveGroupSenderAndBody(rawText)
         val targetId = "ch_$channelIndex"
         val receivedTs = System.currentTimeMillis()
+        val senderTsSec = if (msgTimestampMs in 1_577_836_800_000L..4_102_444_800_000L) {
+            msgTimestampMs / 1000L
+        } else {
+            null
+        }
+        val cleanRawSender = rawSender ?: sender
+        val currentHistory = _messages.value
+        if (isDuplicateIncomingChannelMessage(
+                history = currentHistory,
+                targetId = targetId,
+                text = body,
+                senderName = sender,
+                rawSenderName = cleanRawSender,
+                timestampSec = senderTsSec,
+                receivedAtMs = receivedTs
+            )
+        ) {
+            Log.d(TAG, "Doppelte Gruppenchat-Nachricht auf $targetId verworfen")
+            return
+        }
+
         val channelTitle = _channels.value.firstOrNull { it.index == channelIndex }?.displayName
             ?: tr("Kanal {0}", channelIndex)
         val notifTitle = if (!sender.isNullOrBlank()) "$channelTitle · $sender" else channelTitle
         updateMessages { list ->
-            list + ChatMessage(
-                targetId = targetId,
-                senderName = sender,
-                rawSenderName = rawSender ?: sender,
-                text = body,
-                isFromMe = false,
-                deliveryStatus = DeliveryStatus.DELIVERED,
-                timestamp = receivedTs
-            )
+            if (isDuplicateIncomingChannelMessage(
+                    history = list,
+                    targetId = targetId,
+                    text = body,
+                    senderName = sender,
+                    rawSenderName = cleanRawSender,
+                    timestampSec = senderTsSec,
+                    receivedAtMs = receivedTs
+                )
+            ) {
+                list
+            } else {
+                list + ChatMessage(
+                    targetId = targetId,
+                    senderName = sender,
+                    rawSenderName = cleanRawSender,
+                    text = body,
+                    isFromMe = false,
+                    deliveryStatus = DeliveryStatus.DELIVERED,
+                    timestamp = receivedTs,
+                    senderTimestampSec = senderTsSec
+                )
+            }
         }
         markTargetUnreadAndPlaySound(targetId, notifTitle, body)
     }
