@@ -279,8 +279,8 @@ private fun DrawScope.drawBotanicMotif(cx: Float, cy: Float, variant: Int, color
         else -> {
             val path = Path().apply {
                 moveTo(cx - s * 0.8f, cy + s * 0.4f)
-                quadTo(cx, cy - s * 0.8f, cx + s * 0.8f, cy - s * 0.4f)
-                quadTo(cx, cy + s * 0.8f, cx - s * 0.8f, cy + s * 0.4f)
+                quadraticBezierTo(cx, cy - s * 0.8f, cx + s * 0.8f, cy - s * 0.4f)
+                quadraticBezierTo(cx, cy + s * 0.8f, cx - s * 0.8f, cy + s * 0.4f)
             }
             drawPath(path, color = color, style = stroke)
             drawLine(color, Offset(cx - s * 0.65f, cy + s * 0.32f), Offset(cx + s * 0.65f, cy - s * 0.32f), stroke.width)
