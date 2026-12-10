@@ -462,7 +462,7 @@ object AvatarSelectionManager {
     var selfAvatarId: String by mutableStateOf(ComicAvatarOption.KID_BOY_CAP.id)
         private set
 
-    private val contactAvatarsMap = mutableStateMapOf<String, String>()
+    internal val contactAvatarsMap = mutableStateMapOf<String, String>()
 
     @Synchronized
     fun init(context: Context) {

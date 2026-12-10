@@ -600,6 +600,7 @@ fun MeshKidsApp(
                 val maxPayloadBytes = remember(selectedTarget.type, deviceNodeName) {
                     bleManager.maxPayloadBytesForTarget(selectedTarget.type)
                 }
+                val activeManualGroupAliases by bleManager.manualGroupAliases.collectAsState()
                 KidChatScreen(
                     target = selectedTarget,
                     messages = orderedTargetMessages,
@@ -607,6 +608,7 @@ fun MeshKidsApp(
                     quickReplies = quickReplies,
                     isConnected = isConnected,
                     maxPayloadBytes = maxPayloadBytes,
+                    manualGroupAliases = activeManualGroupAliases,
                     onSendMessage = { text -> bleManager.sendMessage(selectedTarget, text) },
                     onRetryMessage = { m -> bleManager.retryMessage(selectedTarget, m.id) },
                     onSenderNameLongPress = { name ->
@@ -781,6 +783,7 @@ fun KidChatScreen(
     quickReplies: List<String>,
     isConnected: Boolean,
     maxPayloadBytes: Int = MeshCoreBleManager.MAX_TEXT_BYTES,
+    manualGroupAliases: Map<String, String> = emptyMap(),
     onSendMessage: (String) -> Unit,
     onRetryMessage: (ChatMessage) -> Unit = {},
     onSenderNameLongPress: (String) -> Unit = {},
@@ -1106,7 +1109,7 @@ fun KidChatScreen(
                         val resolvedGroupAvatar = if (isChannelMsg) {
                             val displaySender = msg.senderName?.trim().orEmpty()
                             val rawSender = msg.rawSenderName?.trim().orEmpty()
-                            val matchedManualKey = bleManager.manualGroupAliases.value.entries.firstOrNull { (_, aliasVal) ->
+                            val matchedManualKey = manualGroupAliases.entries.firstOrNull { (_: String, aliasVal: String) ->
                                 displaySender.isNotEmpty() && aliasVal.trim().equals(displaySender, ignoreCase = true)
                             }?.key
                             val candidateKeys = listOfNotNull(
