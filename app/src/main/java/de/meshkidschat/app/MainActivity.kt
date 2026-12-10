@@ -79,6 +79,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         bleManager = MeshCoreForegroundService.getOrCreateSharedManager(applicationContext)
         pinManager = AdminPinManager(this)
+        ChatThemeManager.init(this)
         if (!bleManager.isManualDisconnect() && bleManager.hasSavedConnectionTarget()) {
             MeshCoreForegroundService.startService(applicationContext)
         }
@@ -643,40 +644,45 @@ fun KidTargetListScreen(
         }
     }
 
-    if (targets.isEmpty()) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(64.dp), tint = Color.Gray)
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = tr("Noch keine Chats freigegeben"),
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = tr("Bitte den Admin, oben rechts auf das Zahnrad zu tippen, um Kontakte oder Gruppenchats freizugeben."),
-                fontSize = 16.sp,
-                color = Color.DarkGray
-            )
-        }
-    } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            items(targets, key = { it.id }) { target ->
-                val lastMsg = messages.filter { it.targetId == target.id }.maxByOrNull { it.timestamp }
-                val isGroup = target.type == ChatTargetType.CHANNEL
-                val isUnread = unreadTargetIds.contains(target.id)
-                val isHighlightedNow = isUnread && blinkPhase
-                val containerColor = if (isHighlightedNow) Color(0xFFFFEE58) else Color.White
-                val border = if (isUnread) {
-                    BorderStroke(if (isHighlightedNow) 3.dp else 1.5.dp, Color(0xFFD32F2F))
-                } else null
+    val activeTheme = ChatThemeManager.current
+    Box(modifier = Modifier.fillMaxSize()) {
+        ChatThemedBackground(theme = activeTheme)
+        if (targets.isEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(64.dp), tint = Color.Gray)
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = tr("Noch keine Chats freigegeben"),
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = tr("Bitte den Admin, oben rechts auf das Zahnrad zu tippen, um Kontakte oder Gruppenchats freizugeben."),
+                    fontSize = 16.sp,
+                    color = Color.DarkGray
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(targets, key = { it.id }) { target ->
+                    val lastMsg = messages.filter { it.targetId == target.id }.maxByOrNull { it.timestamp }
+                    val isGroup = target.type == ChatTargetType.CHANNEL
+                    val isUnread = unreadTargetIds.contains(target.id)
+                    val isHighlightedNow = isUnread && blinkPhase
+                    val containerColor = if (isHighlightedNow) Color(0xFFFFEE58) else activeTheme.incomingBubbleColor
+                    val border = when {
+                        isUnread -> BorderStroke(if (isHighlightedNow) 3.dp else 1.5.dp, Color(0xFFD32F2F))
+                        activeTheme.bubbleBorderColor != null -> BorderStroke(activeTheme.bubbleBorderWidth, activeTheme.bubbleBorderColor)
+                        else -> null
+                    }
 
                 Card(
                     modifier = Modifier.fillMaxWidth().clickable { onSelectTarget(target) },
@@ -730,6 +736,7 @@ fun KidTargetListScreen(
                                 color = if (isUnread) Color.Black else Color.Gray,
                                 maxLines = 1
                             )
+                            }
                         }
                     }
                 }
@@ -957,7 +964,10 @@ fun KidChatScreen(
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize().imePadding()) {
+    val activeTheme = ChatThemeManager.current
+    Box(modifier = Modifier.fillMaxSize()) {
+        ChatThemedBackground(theme = activeTheme)
+        Column(modifier = Modifier.fillMaxSize().imePadding()) {
         if (target.type == ChatTargetType.CONTACT && roomStatusText != null) {
             // Roomserver: Anmeldestatus und manueller Abruf der Beiträge
             Surface(color = Color(0xFFF3E5F5), modifier = Modifier.fillMaxWidth()) {
@@ -1030,7 +1040,7 @@ fun KidChatScreen(
                     msg.deliveryStatus == DeliveryStatus.GROUP_WAITING_REPEATER ||
                     msg.deliveryStatus == DeliveryStatus.GROUP_REPEATER_HEARD
                 val bubbleColor = when {
-                    !msg.isFromMe -> Color.White
+                    !msg.isFromMe -> activeTheme.incomingBubbleColor
                     msg.deliveryStatus == DeliveryStatus.FAILED -> redPendingOrFailedColor
                     msg.deliveryStatus == DeliveryStatus.GROUP_REPEATER_HEARD -> greenDeliveredColor
                     msg.deliveryStatus == DeliveryStatus.GROUP_WAITING_REPEATER -> Color(0xFFEF6C00)
@@ -1038,7 +1048,10 @@ fun KidChatScreen(
                     msg.deliveryStatus == DeliveryStatus.DELIVERED -> greenDeliveredColor
                     else -> redPendingOrFailedColor
                 }
-                val textColor = if (msg.isFromMe) Color.White else Color.Black
+                val textColor = if (msg.isFromMe) Color.White else activeTheme.incomingTextColor
+                val bubbleBorder = if (!msg.isFromMe && activeTheme.bubbleBorderColor != null) {
+                    BorderStroke(activeTheme.bubbleBorderWidth, activeTheme.bubbleBorderColor)
+                } else null
                 val linkColor = if (msg.isFromMe) Color(0xFFFFF59D) else Color(0xFF1565C0)
                 val foundLink = remember(msg.text) { LINK_REGEX.find(msg.text)?.value }
                 val canReplyInGroup = !msg.isFromMe && target.type == ChatTargetType.CHANNEL
@@ -1128,7 +1141,8 @@ fun KidChatScreen(
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = bubbleColor,
-                            shadowElevation = 2.dp,
+                            border = bubbleBorder,
+                            shadowElevation = if (activeTheme == ChatTheme.CLEAR_CONTRAST) 0.dp else 2.dp,
                             modifier = Modifier.pointerInput(msg.id, canReplyInGroup, foundLink) {
                                 detectTapGestures(
                                     onTap = {
@@ -1145,8 +1159,12 @@ fun KidChatScreen(
                         ) {
                             Text(
                                 text = buildLinkAnnotatedText(msg.text, textColor, linkColor),
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                fontSize = 18.sp
+                                modifier = Modifier.padding(
+                                    horizontal = activeTheme.bubbleHorizontalPadding,
+                                    vertical = activeTheme.bubbleVerticalPadding
+                                ),
+                                fontSize = activeTheme.messageFontSize,
+                                lineHeight = activeTheme.messageLineHeight
                             )
                         }
                         if (msg.isFromMe) {
@@ -1216,6 +1234,7 @@ fun KidChatScreen(
             ) {
                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = tr("Senden"), tint = Color.White)
             }
+        }
         }
     }
 }
@@ -2766,6 +2785,48 @@ fun AdminSettingsScreen(
                 Spacer(modifier = Modifier.height(16.dp))
                 HorizontalDivider()
                 Spacer(modifier = Modifier.height(8.dp))
+                val adminThemeContext = androidx.compose.ui.platform.LocalContext.current
+                val selectedChatTheme = ChatThemeManager.current
+                val kidsThemes = remember { ChatTheme.entries.filter { !it.isSeniorFriendly } }
+                val seniorThemes = remember { ChatTheme.entries.filter { it.isSeniorFriendly } }
+                Text(tr("9. Chat-Hintergrund & Lesbarkeit"), fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = tr("Kinder & Verspielt"),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.DarkGray
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(kidsThemes, key = { it.id }) { theme ->
+                        ThemeSelectionTile(
+                            theme = theme,
+                            isSelected = theme == selectedChatTheme,
+                            onSelect = { ChatThemeManager.set(adminThemeContext, theme) }
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = tr("Senioren & Klar (Ruhig & Kontrastreich)"),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF2E5A36)
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(seniorThemes, key = { it.id }) { theme ->
+                        ThemeSelectionTile(
+                            theme = theme,
+                            isSelected = theme == selectedChatTheme,
+                            onSelect = { ChatThemeManager.set(adminThemeContext, theme) }
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                HorizontalDivider()
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = tr("App-Version: {0}", MeshCoreBleManager.APP_VERSION),
                     fontSize = 13.sp,
@@ -2945,4 +3006,47 @@ fun CompactTextField(
             )
         }
     )
+}
+
+
+@Composable
+private fun ThemeSelectionTile(
+    theme: ChatTheme,
+    isSelected: Boolean,
+    onSelect: () -> Unit
+) {
+    Surface(
+        onClick = onSelect,
+        shape = RoundedCornerShape(12.dp),
+        color = theme.baseColor,
+        border = BorderStroke(
+            width = if (isSelected) 2.5.dp else 1.dp,
+            color = if (isSelected) theme.accentColor else Color(0xFFBDBDBD)
+        ),
+        modifier = Modifier.width(128.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(theme.accentColor)
+            )
+            Text(
+                text = tr(theme.labelKey),
+                fontSize = 13.sp,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1
+            )
+            Text(
+                text = tr(theme.subtitleKey),
+                fontSize = 11.sp,
+                color = Color.DarkGray,
+                maxLines = 1
+            )
+        }
+    }
 }
