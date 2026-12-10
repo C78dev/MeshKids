@@ -424,30 +424,53 @@ enum class ComicAvatarOption(
     TEEN_COOL("teen_cool", "Teen (Cool)", AvatarCategory.PEOPLE, Color(0xFFD1F2EB), Color(0xFF148F77), Color(0xFFFDEBD0), Color(0xFF1F618D), Kind.TEEN_COOL),
     ADULT_WOMAN("adult_woman", "Mama / Frau", AvatarCategory.PEOPLE, Color(0xFFF5EEF8), Color(0xFF8E44AD), Color(0xFFF5CBA7), Color(0xFF784212), Kind.ADULT_WOMAN),
     ADULT_MAN("adult_man", "Papa / Mann", AvatarCategory.PEOPLE, Color(0xFFEBF5FB), Color(0xFF21618C), Color(0xFFFAD7A0), Color(0xFF4A235A), Kind.ADULT_MAN),
-    SENIOR_GRANDMA("senior_grandma", "Oma", AvatarCategory.PEOPLE, Color(0xFFFDEDEC), Color(0xFFA93226), Color(0xFFFAE5D3), Color(0xFFD5D8DC), Kind.SENIOR_GLASSES),
-    SENIOR_GRANDPA("senior_grandpa", "Opa", AvatarCategory.PEOPLE, Color(0xFFEAFAF1), Color(0xFF1E8449), Color(0xFFF5CBA7), Color(0xFFAEB6BF), Kind.SENIOR_GLASSES),
+    SENIOR_GRANDMA("senior_grandma", "Oma", AvatarCategory.PEOPLE, Color(0xFFFDEDEC), Color(0xFFA93226), Color(0xFFFAE5D3), Color(0xFFB0BEC5), Kind.SENIOR_GRANDMA),
+    SENIOR_GRANDPA("senior_grandpa", "Opa", AvatarCategory.PEOPLE, Color(0xFFEAFAF1), Color(0xFF1E8449), Color(0xFFF5CBA7), Color(0xFF90A4AE), Kind.SENIOR_GRANDPA),
 
     ANIMAL_FOX("animal_fox", "Fuchs", AvatarCategory.ANIMALS, Color(0xFFFEF5E7), Color(0xFFE67E22), Color(0xFFEB984E), Color(0xFFFEF9E7), Kind.FOX),
     ANIMAL_CAT("animal_cat", "Kätzchen", AvatarCategory.ANIMALS, Color(0xFFFDF2E9), Color(0xFFD35400), Color(0xFFEBEDEF), Color(0xFFF5B7B1), Kind.CAT),
     ANIMAL_DOG("animal_dog", "Hund", AvatarCategory.ANIMALS, Color(0xFFF4ECF7), Color(0xFF7D3C98), Color(0xFFAF7AC5), Color(0xFF5B2C6F), Kind.DOG),
     ANIMAL_BEAR("animal_bear", "Bär", AvatarCategory.ANIMALS, Color(0xFFEBEDEF), Color(0xFF5D4037), Color(0xFFA1887F), Color(0xFF6D4C41), Kind.BEAR),
     ANIMAL_RABBIT("animal_rabbit", "Hase", AvatarCategory.ANIMALS, Color(0xFFEAFAF1), Color(0xFF27AE60), Color(0xFFFDFEFE), Color(0xFFF5B7B1), Kind.RABBIT),
-    ANIMAL_OWL("animal_owl", "Eule", AvatarCategory.ANIMALS, Color(0xFFEBF5FB), Color(0xFF2E86C1), Color(0xFF5DADE2), Color(0xFFF39C12), Kind.OWL);
+    ANIMAL_OWL("animal_owl", "Eule", AvatarCategory.ANIMALS, Color(0xFFEBF5FB), Color(0xFF2E86C1), Color(0xFF5DADE2), Color(0xFFF39C12), Kind.OWL),
+
+    GROUP_HOUSE("group_house", "Haus", AvatarCategory.ALL, Color(0xFFFFF8E1), Color(0xFFE65100), Color(0xFFFFCC80), Color(0xFFD84315), Kind.GROUP_HOUSE),
+    GROUP_CITY("group_city", "Stadt", AvatarCategory.ALL, Color(0xFFE3F2FD), Color(0xFF1565C0), Color(0xFF90CAF9), Color(0xFF546E7A), Kind.GROUP_CITY),
+    GROUP_TENT("group_tent", "Zelt", AvatarCategory.ALL, Color(0xFFE8F5E9), Color(0xFF2E7D32), Color(0xFF66BB6A), Color(0xFFFFB300), Kind.GROUP_TENT),
+    GROUP_MOUNTAIN("group_mountain", "Berge", AvatarCategory.ALL, Color(0xFFEDE7F6), Color(0xFF5E35B1), Color(0xFF9575CD), Color(0xFFFFFFFF), Kind.GROUP_MOUNTAIN),
+    GROUP_CAMPFIRE("group_campfire", "Lagerfeuer", AvatarCategory.ALL, Color(0xFFFBE9E7), Color(0xFFBF360C), Color(0xFFFF8A65), Color(0xFFFFCA28), Kind.GROUP_CAMPFIRE);
 
     enum class Kind {
         KID_CAP, KID_PIGTAILS, KID_CURLS, TEEN_COOL,
-        ADULT_WOMAN, ADULT_MAN, SENIOR_GLASSES,
-        FOX, CAT, DOG, BEAR, RABBIT, OWL
+        ADULT_WOMAN, ADULT_MAN, SENIOR_GRANDMA, SENIOR_GRANDPA,
+        FOX, CAT, DOG, BEAR, RABBIT, OWL,
+        GROUP_HOUSE, GROUP_CITY, GROUP_TENT, GROUP_MOUNTAIN, GROUP_CAMPFIRE
     }
 
     companion object {
+        val groupOptions: List<ComicAvatarOption>
+            get() = listOf(GROUP_HOUSE, GROUP_CITY, GROUP_TENT, GROUP_MOUNTAIN, GROUP_CAMPFIRE)
+
         fun fromId(id: String?): ComicAvatarOption? =
             entries.firstOrNull { it.id == id }
 
         fun defaultForKey(senderKey: String, isGroup: Boolean = false, isSelf: Boolean = false): ComicAvatarOption {
-            if (isGroup) return ANIMAL_OWL
+            val clean = senderKey.trim().lowercase()
+            if (isGroup) {
+                return when {
+                    listOf("haus", "familie", "zuhause", "home").any { clean.contains(it) } -> GROUP_HOUSE
+                    listOf("stadt", "pott", "essen", "city", "dorf").any { clean.contains(it) } -> GROUP_CITY
+                    listOf("zelt", "camping", "camp").any { clean.contains(it) } -> GROUP_TENT
+                    listOf("berg", "tour", "rad", "wander").any { clean.contains(it) } -> GROUP_MOUNTAIN
+                    listOf("feuer", "grill").any { clean.contains(it) } -> GROUP_CAMPFIRE
+                    else -> {
+                        val gh = clean.fold(0) { acc, ch -> (acc * 31 + ch.code) and 0x7FFFFFFF }
+                        groupOptions[gh % groupOptions.size]
+                    }
+                }
+            }
             if (isSelf) return KID_BOY_CAP
-            val h = senderKey.trim().lowercase().fold(0) { acc, ch -> (acc * 31 + ch.code) and 0x7FFFFFFF }
+            val h = clean.fold(0) { acc, ch -> (acc * 31 + ch.code) and 0x7FFFFFFF }
             return entries[h % entries.size]
         }
     }
@@ -588,7 +611,7 @@ fun ComicAvatarBadge(
                     drawArc(option.secondaryColor, 190f, 160f, true, Offset(cx - r, cy - r * 1.02f), Size(r * 2f, r * 0.9f))
                     drawFaceDetails(cx, cy, r, outline, glasses = false)
                 }
-                ComicAvatarOption.Kind.SENIOR_GLASSES -> {
+                ComicAvatarOption.Kind.SENIOR_GRANDMA -> {
                     val greyHairLight = Color(0xFFB0BEC5)
                     val greyHairMid = Color(0xFF8D99A6)
                     val greyHairDark = Color(0xFF6C7A89)
@@ -637,6 +660,26 @@ fun ComicAvatarBadge(
                     for (side in listOf(-1f, 1f)) {
                         drawCircle(color = greyHairMid, radius = r * 0.24f, center = Offset(cx + side * r * 0.95f, cy - r * 0.05f))
                         drawCircle(color = outline, radius = r * 0.24f, center = Offset(cx + side * r * 0.95f, cy - r * 0.05f), style = Stroke(width = strokeThin))
+                    }
+                    drawFaceDetails(cx, cy, r, outline, glasses = true)
+                }
+                ComicAvatarOption.Kind.SENIOR_GRANDPA -> {
+                    val opaHair = Color(0xFF90A4AE)
+                    // Opa hat wenig Haare: Glatze oben, nur schmale graue Haarbüschel seitlich über den Ohren
+                    drawCircle(color = option.primaryColor, radius = r, center = Offset(cx, cy))
+                    drawCircle(color = outline, radius = r, center = Offset(cx, cy), style = Stroke(width = strokeThin))
+                    for (side in listOf(-1f, 1f)) {
+                        drawOval(
+                            color = opaHair,
+                            topLeft = Offset(cx + side * r * 0.86f - r * 0.16f, cy - r * 0.34f),
+                            size = Size(r * 0.32f, r * 0.56f)
+                        )
+                        drawOval(
+                            color = outline,
+                            topLeft = Offset(cx + side * r * 0.86f - r * 0.16f, cy - r * 0.34f),
+                            size = Size(r * 0.32f, r * 0.56f),
+                            style = Stroke(width = strokeThin)
+                        )
                     }
                     drawFaceDetails(cx, cy, r, outline, glasses = true)
                 }
@@ -725,6 +768,127 @@ fun ComicAvatarBadge(
                     }
                     drawPath(beak, option.secondaryColor)
                 }
+                ComicAvatarOption.Kind.GROUP_HOUSE -> {
+                    val roof = Path().apply {
+                        moveTo(cx - r * 1.15f, cy - r * 0.05f)
+                        lineTo(cx, cy - r * 1.05f)
+                        lineTo(cx + r * 1.15f, cy - r * 0.05f)
+                        close()
+                    }
+                    drawRect(
+                        color = option.primaryColor,
+                        topLeft = Offset(cx - r * 0.85f, cy - r * 0.05f),
+                        size = Size(r * 1.7f, r * 1.15f)
+                    )
+                    drawRect(
+                        color = outline,
+                        topLeft = Offset(cx - r * 0.85f, cy - r * 0.05f),
+                        size = Size(r * 1.7f, r * 1.15f),
+                        style = Stroke(width = strokeThin)
+                    )
+                    drawPath(roof, option.secondaryColor)
+                    drawPath(roof, outline, style = Stroke(width = strokeThin))
+                    drawRect(
+                        color = Color(0xFFFFFFFF),
+                        topLeft = Offset(cx - r * 0.22f, cy + r * 0.35f),
+                        size = Size(r * 0.44f, r * 0.75f)
+                    )
+                    drawRect(
+                        color = outline,
+                        topLeft = Offset(cx - r * 0.22f, cy + r * 0.35f),
+                        size = Size(r * 0.44f, r * 0.75f),
+                        style = Stroke(width = strokeThin)
+                    )
+                }
+                ComicAvatarOption.Kind.GROUP_CITY -> {
+                    drawRect(
+                        color = option.secondaryColor,
+                        topLeft = Offset(cx - r * 1.05f, cy - r * 0.45f),
+                        size = Size(r * 0.65f, r * 1.55f)
+                    )
+                    drawRect(
+                        color = outline,
+                        topLeft = Offset(cx - r * 1.05f, cy - r * 0.45f),
+                        size = Size(r * 0.65f, r * 1.55f),
+                        style = Stroke(width = strokeThin)
+                    )
+                    drawRect(
+                        color = option.primaryColor,
+                        topLeft = Offset(cx - r * 0.32f, cy - r * 0.95f),
+                        size = Size(r * 0.72f, r * 2.05f)
+                    )
+                    drawRect(
+                        color = outline,
+                        topLeft = Offset(cx - r * 0.32f, cy - r * 0.95f),
+                        size = Size(r * 0.72f, r * 2.05f),
+                        style = Stroke(width = strokeThin)
+                    )
+                    drawRect(
+                        color = Color(0xFF78909C),
+                        topLeft = Offset(cx + r * 0.46f, cy - r * 0.2f),
+                        size = Size(r * 0.6f, r * 1.3f)
+                    )
+                    drawRect(
+                        color = outline,
+                        topLeft = Offset(cx + r * 0.46f, cy - r * 0.2f),
+                        size = Size(r * 0.6f, r * 1.3f),
+                        style = Stroke(width = strokeThin)
+                    )
+                }
+                ComicAvatarOption.Kind.GROUP_TENT -> {
+                    val tent = Path().apply {
+                        moveTo(cx, cy - r * 1.05f)
+                        lineTo(cx - r * 1.15f, cy + r * 1.05f)
+                        lineTo(cx + r * 1.15f, cy + r * 1.05f)
+                        close()
+                    }
+                    val door = Path().apply {
+                        moveTo(cx, cy + r * 0.1f)
+                        lineTo(cx - r * 0.38f, cy + r * 1.05f)
+                        lineTo(cx + r * 0.38f, cy + r * 1.05f)
+                        close()
+                    }
+                    drawPath(tent, option.primaryColor)
+                    drawPath(tent, outline, style = Stroke(width = strokeThin))
+                    drawPath(door, option.secondaryColor)
+                    drawPath(door, outline, style = Stroke(width = strokeThin))
+                }
+                ComicAvatarOption.Kind.GROUP_MOUNTAIN -> {
+                    val peak = Path().apply {
+                        moveTo(cx, cy - r * 1.05f)
+                        lineTo(cx - r * 1.15f, cy + r * 1.05f)
+                        lineTo(cx + r * 1.15f, cy + r * 1.05f)
+                        close()
+                    }
+                    val snow = Path().apply {
+                        moveTo(cx, cy - r * 1.05f)
+                        lineTo(cx - r * 0.42f, cy - r * 0.28f)
+                        lineTo(cx + r * 0.42f, cy - r * 0.28f)
+                        close()
+                    }
+                    drawPath(peak, option.primaryColor)
+                    drawPath(peak, outline, style = Stroke(width = strokeThin))
+                    drawPath(snow, option.secondaryColor)
+                    drawPath(snow, outline, style = Stroke(width = strokeThin))
+                }
+                ComicAvatarOption.Kind.GROUP_CAMPFIRE -> {
+                    drawOval(
+                        color = Color(0xFF6D4C41),
+                        topLeft = Offset(cx - r * 0.9f, cy + r * 0.65f),
+                        size = Size(r * 1.8f, r * 0.36f)
+                    )
+                    val flame = Path().apply {
+                        moveTo(cx, cy - r * 1.05f)
+                        lineTo(cx + r * 0.68f, cy + r * 0.2f)
+                        lineTo(cx + r * 0.32f, cy + r * 0.72f)
+                        lineTo(cx - r * 0.32f, cy + r * 0.72f)
+                        lineTo(cx - r * 0.68f, cy + r * 0.2f)
+                        close()
+                    }
+                    drawPath(flame, option.primaryColor)
+                    drawPath(flame, outline, style = Stroke(width = strokeThin))
+                    drawCircle(option.secondaryColor, r * 0.28f, Offset(cx, cy + r * 0.35f))
+                }
             }
         }
     }
@@ -806,7 +970,7 @@ fun AvatarPickerRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        items(ComicAvatarOption.entries, key = { it.id }) { opt ->
+        items(ComicAvatarOption.entries.filterNot { it.id.startsWith("group_") }, key = { it.id }) { opt ->
             val isSelected = selectedOption?.id == opt.id
             Surface(
                 onClick = { onSelectOption(opt) },

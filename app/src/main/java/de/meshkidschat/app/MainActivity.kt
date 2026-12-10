@@ -698,9 +698,14 @@ fun KidTargetListScreen(
                         modifier = Modifier.padding(20.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val overviewAvatarKey = if (isGroup && target.channel != null) {
+                            "channel_${target.channel.index}"
+                        } else {
+                            target.title.ifBlank { target.id }
+                        }
                         if (activeTheme != ChatTheme.CLASSIC) {
                             ComicSenderAvatar(
-                                senderKey = target.title.ifBlank { target.id },
+                                senderKey = overviewAvatarKey,
                                 isGroup = isGroup,
                                 isSelf = false,
                                 theme = activeTheme,
@@ -2509,6 +2514,57 @@ fun AdminSettingsScreen(
                                     )
                                     ClearHistoryButton(count = messageCounts["ch_${channel.index}"] ?: 0) {
                                         clearHistoryTarget = "ch_${channel.index}" to channel.displayName
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    val chAvatarCtx = androidx.compose.ui.platform.LocalContext.current
+                                    val chAvatarKey = "channel_${channel.index}"
+                                    val currentChAvatar = AvatarSelectionManager.getContactAvatar(
+                                        contactKey = chAvatarKey,
+                                        fallbackName = channel.displayName,
+                                        isGroup = true
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        ComicAvatarBadge(option = currentChAvatar, modifier = Modifier.size(32.dp))
+                                        Text(
+                                            text = tr("Gruppen-Symbol: {0}", tr(currentChAvatar.label)),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(ComicAvatarOption.groupOptions, key = { it.id }) { gOpt ->
+                                            val isSelected = currentChAvatar.id == gOpt.id
+                                            Surface(
+                                                onClick = {
+                                                    AvatarSelectionManager.setContactAvatar(chAvatarCtx, chAvatarKey, gOpt.id)
+                                                    infoBanner = tr("Gruppen-Symbol '{0}' für Kanal {1} gespeichert.", tr(gOpt.label), channel.index)
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (isSelected) gOpt.bgColor.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                                border = BorderStroke(
+                                                    width = if (isSelected) 2.dp else 1.dp,
+                                                    color = if (isSelected) gOpt.borderColor else Color(0xFFBDBDBD)
+                                                )
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    ComicAvatarBadge(option = gOpt, modifier = Modifier.size(30.dp))
+                                                    Text(
+                                                        text = tr(gOpt.label),
+                                                        fontSize = 10.sp,
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                     Spacer(modifier = Modifier.height(8.dp))
                                     var scopeFocused by remember(channel.index) { mutableStateOf(false) }
