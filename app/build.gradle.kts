@@ -34,8 +34,8 @@ android {
         applicationId = "de.meshkidschat.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 51
-        versionName = "3.7"
+        versionCode = 52
+        versionName = "3.8"
     }
 
     signingConfigs {

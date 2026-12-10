@@ -118,6 +118,8 @@ class MeshCoreBleManager(private val context: Context) {
         const val MAX_SEND_ATTEMPTS: Int = 3
         /** Sendeversuche für Nachrichten an einen Roomserver. */
         const val MAX_SEND_ATTEMPTS_ROOM: Int = 6
+        // Obergrenze für est_timeout aus CODE_SENT, falls das Funkgerät Unsinn meldet
+        const val MAX_ESTIMATED_ACK_TIMEOUT_MS: Long = 300_000L
         /** Das Protokoll hat nur 2 Bit für den Versuchszähler (0..3). */
         const val MAX_ATTEMPT_FLAG_VALUE: Int = 3
         const val GROUP_REPEATER_WAIT_MS: Long = 30_000L
@@ -290,6 +292,8 @@ class MeshCoreBleManager(private val context: Context) {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val activeSendJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    // Geschätzte ACK-Wartezeit je Direktnachricht laut Funkgerät (est_timeout aus CODE_SENT, ms)
+    private val estimatedAckTimeoutMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val pendingGroupEchoes = java.util.concurrent.ConcurrentHashMap<String, PendingGroupEcho>()
     @Volatile
     private var lastChannelTxScheduledAtMs: Long = 0L
@@ -604,13 +608,27 @@ class MeshCoreBleManager(private val context: Context) {
         scope.launch {
             delay(500)
             persistPending.set(false)
-            persistMessagesNow(_messages.value)
+            persistCurrentMessages()
         }
     }
 
     /** Schreibt den Chatverlauf sofort (z. B. beim Beenden des Dienstes). */
     fun flushMessagesToDisk() {
-        persistMessagesNow(_messages.value)
+        persistCurrentMessages()
+    }
+
+    /**
+     * Schreibt den aktuellen Verlauf. Der Stand wird erst unter dem Lock gelesen, damit ein
+     * langsamerer Schreibvorgang mit älterem Stand keinen neueren überschreibt.
+     */
+    private fun persistCurrentMessages() {
+        try {
+            synchronized(persistLock) {
+                writeTextAtomically(dataFile(CHAT_HISTORY_FILE), messagesToJson(_messages.value))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Chatverlauf konnte nicht gespeichert werden", e)
+        }
     }
 
     private fun dataFile(name: String): java.io.File = java.io.File(context.filesDir, name)
@@ -1229,7 +1247,6 @@ class MeshCoreBleManager(private val context: Context) {
         setManualDisconnectPersisted(false)
         MeshCoreForegroundService.startService(context)
         disconnectWifiQuietly(cancelReaderJob = true)
-        prepareForNodeSwitch("WIFI:${targetHost.lowercase()}:$safePort")
         wifiConnecting = true
         _isConnected.value = false
         _connectionState.value = tr("WLAN verbinde ({0}:{1})...", targetHost, safePort)
@@ -1549,7 +1566,6 @@ class MeshCoreBleManager(private val context: Context) {
         connectAttemptStartedAtMs = System.currentTimeMillis()
         _connectionState.value = tr("Verbinde...")
         prefs.edit().putString("saved_mac", device.address).apply()
-        prepareForNodeSwitch("BLE:${device.address.uppercase()}")
         scope.launch(Dispatchers.Main) {
             try {
                 bluetoothGatt?.close()
@@ -1816,21 +1832,6 @@ class MeshCoreBleManager(private val context: Context) {
             Log.i(TAG, "Stelle ${restored.size} Gruppenchat-Nachrichten für $nodeKey wieder her")
             updateMessages { list -> list + restored }
         }
-    }
-
-    private fun prepareForNodeSwitch(newNodeKey: String) {
-        val persistedNodeKey = prefs.getString("last_connected_node_key", null)
-        val effectivePrevious = lastConnectedNodeKey ?: persistedNodeKey
-        if (effectivePrevious != null && effectivePrevious != newNodeKey) {
-            Log.i(TAG, "Gerätewechsel erkannt: $effectivePrevious -> $newNodeKey")
-            // Gruppenchat-Nachrichten (Kanal-Nummern gelten nur pro Gerät) beim alten Gerät ablegen,
-            // damit sie nicht im Kanal mit gleicher Nummer des neuen Geräts erscheinen.
-            archiveChannelMessagesForNode(effectivePrevious)
-            wipeNodeScopedData()
-            restoreChannelMessagesForNode(newNodeKey)
-        }
-        lastConnectedNodeKey = newNodeKey
-        prefs.edit().putString("last_connected_node_key", newNodeKey).apply()
     }
 
     fun requestDeviceBattery() {
@@ -2351,7 +2352,7 @@ class MeshCoreBleManager(private val context: Context) {
                 val job = scope.launch {
                     try {
                         for (attempt in 2..maxAttempts) {
-                            delay(retryIntervalMs())
+                            waitBeforeNextAttempt(msgId)
                             val currentMsg = _messages.value.firstOrNull { it.id == msgId }
                             if (currentMsg == null || currentMsg.deliveryStatus != DeliveryStatus.SENDING) {
                                 return@launch
@@ -2363,7 +2364,7 @@ class MeshCoreBleManager(private val context: Context) {
                             )
                         }
 
-                        delay(retryIntervalMs())
+                        waitBeforeNextAttempt(msgId)
                         updateMessages { list ->
                             list.map { m ->
                                 if (m.id == msgId && m.deliveryStatus == DeliveryStatus.SENDING) {
@@ -2373,6 +2374,7 @@ class MeshCoreBleManager(private val context: Context) {
                         }
                     } finally {
                         activeSendJobs.remove(msgId)
+                        estimatedAckTimeoutMs.remove(msgId)
                     }
                 }
                 activeSendJobs[msgId] = job
@@ -2419,6 +2421,7 @@ class MeshCoreBleManager(private val context: Context) {
 
                 activeSendJobs[msgId]?.cancel()
                 val job = scope.launch {
+                    var scopeResetQueued = false
                     try {
                         if (initialPacingDelayMs > 0L) {
                             delay(initialPacingDelayMs)
@@ -2431,6 +2434,7 @@ class MeshCoreBleManager(private val context: Context) {
                         enqueueCommand(buildChannelPacket(txEpochSec), expectsDeviceResponse = true, channelMsgId = msgId)
                         if (usedScopedFlood) {
                             enqueueCommand(buildFloodScopePacket(""), expectsDeviceResponse = true)
+                            scopeResetQueued = true
                         }
 
                         delay(GROUP_REPEATER_WAIT_MS)
@@ -2442,7 +2446,8 @@ class MeshCoreBleManager(private val context: Context) {
                             }
                         }
                     } finally {
-                        if (channel.regionScope.isNotBlank()) {
+                        // Nur nachholen, wenn der Job vor dem Reset abgebrochen wurde
+                        if (channel.regionScope.isNotBlank() && !scopeResetQueued) {
                             enqueueCommand(buildFloodScopePacket(""), expectsDeviceResponse = true)
                         }
                         pendingGroupEchoes.remove(msgId)
@@ -2455,17 +2460,25 @@ class MeshCoreBleManager(private val context: Context) {
     }
 
     @Volatile
-    private var lastConnectedNodeKey: String? = null
-
-    @Volatile
     private var lastSentDirectMsgId: String? = null
 
-    private fun assignExpectedAckFromSentResponse(frame: ByteArray) {
+    /**
+     * Ordnet den erwarteten ACK aus CODE_SENT der Direktnachricht zu, zu der die Antwort gehört.
+     * [answeredCmd] ist der Befehl, den [releaseCommandLockAndContinue] freigegeben hat. Nicht über
+     * [lastSentDirectMsgId] gehen: Beim Freigeben wird schon der nächste Befehl geschrieben und die
+     * Variable überschrieben (sie dient nur noch der Diagnose im Log).
+     * CODE_SENT von SEND_LOGIN (Roomserver-Anmeldung) gehört zu keiner Nachricht.
+     */
+    private fun assignExpectedAckFromSentResponse(frame: ByteArray, answeredCmd: QueuedCommand?) {
         // MeshCoreResp.CODE_SENT (0x06): [0]=0x06, [1]=isFlood, [2..5]=expected_ack (uint32 LE), [6..9]=est_timeout
         if (frame.size < 6) return
+        // Befehl bekannt: nur Direktnachrichten zuordnen (CODE_SENT einer Roomserver-Anmeldung gehört zu keiner Nachricht)
+        if (answeredCmd != null && (answeredCmd.data.isEmpty() || answeredCmd.data[0] != MeshCoreCmd.SEND_TXT_MSG)) return
         val expectedAck = ByteBuffer.wrap(frame, 2, 4).order(ByteOrder.LITTLE_ENDIAN).int
-        val msgId = lastSentDirectMsgId ?: return
-        Log.d(TAG, "CODE_SENT: flood=${frame[1].toInt() and 0xFF}, erwarteter ACK=0x%08X, Nachricht=$msgId".format(expectedAck))
+        // Rückfall ohne bekannten Befehl (z. B. Antwort vor der Schreibbestätigung): Der nächste Befehl ist dann noch nicht
+        // geschrieben, lastSentDirectMsgId gehört also noch zum beantworteten Befehl. Bei einer Anmeldung ist sie null.
+        val msgId = (answeredCmd?.directMsgId ?: if (answeredCmd == null) lastSentDirectMsgId else null) ?: return
+        Log.d(TAG, "CODE_SENT: flood=${frame[1].toInt() and 0xFF}, erwarteter ACK=0x%08X, Nachricht=$msgId (zuletzt geschrieben: $lastSentDirectMsgId)".format(expectedAck))
         updateMessages { list ->
             list.map { m ->
                 if (m.id == msgId && m.isFromMe && m.deliveryStatus == DeliveryStatus.SENDING) {
@@ -2478,6 +2491,30 @@ class MeshCoreBleManager(private val context: Context) {
                 } else m
             }
         }
+    }
+
+    /** Merkt sich est_timeout aus CODE_SENT ([6..9], uint32 LE, ms) für die beantwortete Direktnachricht. */
+    private fun rememberEstimatedAckTimeout(frame: ByteArray, answeredCmd: QueuedCommand?) {
+        if (frame.size < 10) return
+        if (answeredCmd == null || answeredCmd.data.isEmpty() || answeredCmd.data[0] != MeshCoreCmd.SEND_TXT_MSG) return
+        val msgId = answeredCmd.directMsgId ?: return
+        val estMs = ByteBuffer.wrap(frame, 6, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+        val clamped = estMs.coerceAtMost(MAX_ESTIMATED_ACK_TIMEOUT_MS)
+        if (_messages.value.any { it.id == msgId && it.deliveryStatus == DeliveryStatus.SENDING }) {
+            estimatedAckTimeoutMs[msgId] = clamped
+        }
+        Log.d(TAG, "CODE_SENT: geschätzte ACK-Wartezeit $estMs ms für $msgId")
+    }
+
+    /**
+     * Wartet vor der nächsten Wiederholung den eingestellten Abstand, mindestens aber so lange,
+     * wie das Funkgerät für den ACK schätzt (z. B. Flood über mehrere Hops).
+     */
+    private suspend fun waitBeforeNextAttempt(msgId: String) {
+        val intervalMs = retryIntervalMs()
+        delay(intervalMs)
+        val estMs = estimatedAckTimeoutMs[msgId] ?: return
+        if (estMs > intervalMs) delay(estMs - intervalMs)
     }
 
     private fun markDirectMessageDelivered(ackTag: Int?) {
@@ -2915,9 +2952,10 @@ class MeshCoreBleManager(private val context: Context) {
         if (frame.isEmpty()) return
         val opcode = frame[0]
         val answeredCmd = releaseCommandLockAndContinue(opcode)
+        if (opcode == MeshCoreResp.CODE_SENT) rememberEstimatedAckTimeout(frame, answeredCmd)
         when (opcode) {
             MeshCoreResp.CODE_SENT -> {
-                assignExpectedAckFromSentResponse(frame)
+                assignExpectedAckFromSentResponse(frame, answeredCmd)
             }
             MeshCoreResp.BATT_AND_STORAGE -> {
                 applyBatteryVoltageFromBytes(frame, 1)
@@ -2965,7 +3003,8 @@ class MeshCoreBleManager(private val context: Context) {
                     val pubKeyHex = frame.copyOfRange(4, 36).joinToString("") { "%02x".format(it) }
                     val storedPubKeyHex = prefs.getString("device_pubkey_hex", null)
                     prefs.edit().putString("device_pubkey_hex", pubKeyHex).apply()
-                    // Nur ein anderer Public Key bedeutet ein anderes Gerät. Ein umbenannter Knoten behält seine Freigaben.
+                    // Nur ein anderer Public Key bedeutet ein anderes Gerät. Ein umbenannter Knoten behält seine Freigaben,
+                    // ebenso ein Wechsel der Verbindungsart (BLE <-> WLAN) oder der Adresse (IP <-> DynDNS).
                     // Ist noch keiner gespeichert (Update von älterer Version), wird nur gespeichert.
                     if (storedPubKeyHex != null && storedPubKeyHex != pubKeyHex) {
                         Log.i(TAG, "Anderer Public Key erkannt, Gerätedaten werden zurückgesetzt")
