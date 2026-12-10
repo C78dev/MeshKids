@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
         bleManager = MeshCoreForegroundService.getOrCreateSharedManager(applicationContext)
         pinManager = AdminPinManager(this)
         ChatThemeManager.init(this)
+        AvatarSelectionManager.init(this)
         if (!bleManager.isManualDisconnect() && bleManager.hasSavedConnectionTarget()) {
             MeshCoreForegroundService.startService(applicationContext)
         }
@@ -695,18 +696,13 @@ fun KidTargetListScreen(
                         modifier = Modifier.padding(20.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(if (isGroup) Color(0xFFC8E6C9) else Color(0xFFBBDEFB)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isGroup) Icons.Default.Groups else Icons.Default.Person,
-                                contentDescription = null,
-                                modifier = Modifier.size(32.dp),
-                                tint = if (isGroup) Color(0xFF2E7D32) else Color(0xFF1565C0)
+                        if (activeTheme != ChatTheme.CLASSIC) {
+                            ComicSenderAvatar(
+                                senderKey = target.title.ifBlank { target.id },
+                                isGroup = isGroup,
+                                isSelf = false,
+                                theme = activeTheme,
+                                modifier = Modifier.size(56.dp)
                             )
                         }
                         Spacer(modifier = Modifier.width(16.dp))
@@ -1102,8 +1098,18 @@ fun KidChatScreen(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = if (msg.isFromMe) Arrangement.End else Arrangement.Start
+                    horizontalArrangement = if (msg.isFromMe) Arrangement.End else Arrangement.Start,
+                    verticalAlignment = Alignment.Bottom
                 ) {
+                    if (!msg.isFromMe) {
+                        ComicSenderAvatar(
+                            senderKey = msg.senderName?.takeIf { it.isNotBlank() } ?: target.title.ifBlank { target.id },
+                            isGroup = target.type == ChatTargetType.CHANNEL,
+                            isSelf = false,
+                            theme = activeTheme,
+                            modifier = Modifier.padding(end = 8.dp, bottom = 2.dp)
+                        )
+                    }
                     Column(horizontalAlignment = if (msg.isFromMe) Alignment.End else Alignment.Start) {
                         if (!msg.isFromMe && target.type == ChatTargetType.CHANNEL && !msg.senderName.isNullOrBlank()) {
                             // Roher Chat-Name (ohne Alias), falls vorhanden – dieser wird für einen neuen Alias gebraucht
@@ -1191,6 +1197,15 @@ fun KidChatScreen(
                                 }
                             }
                         }
+                    }
+                    if (msg.isFromMe) {
+                        ComicSenderAvatar(
+                            senderKey = "me",
+                            isGroup = false,
+                            isSelf = true,
+                            theme = activeTheme,
+                            modifier = Modifier.padding(start = 8.dp, bottom = 2.dp)
+                        )
                     }
                 }
             }
@@ -2155,6 +2170,26 @@ fun AdminSettingsScreen(
                                         placeholder = { Text(tr("Alias (z. B. Mama) – wird beim Verlassen gespeichert")) },
                                         singleLine = true
                                     )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    val contactAvatarCtx = androidx.compose.ui.platform.LocalContext.current
+                                    val currentContactAvatar = AvatarSelectionManager.getContactAvatar(
+                                        contactKey = contact.pubKeyPrefixHex,
+                                        fallbackName = contact.aliasName.ifBlank { contact.originalName },
+                                        isGroup = contact.nodeType == 3
+                                    )
+                                    Text(tr("Kontakt-Avatar"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.DarkGray)
+                                    AvatarPickerRow(
+                                        selectedOption = currentContactAvatar,
+                                        allowAutoDefault = true,
+                                        onSelectOption = { opt ->
+                                            AvatarSelectionManager.setContactAvatar(contactAvatarCtx, contact.pubKeyPrefixHex, opt?.id)
+                                            infoBanner = if (opt != null) {
+                                                tr("Avatar '{0}' für Kontakt gespeichert.", opt.label)
+                                            } else {
+                                                tr("Automatischer Avatar für Kontakt aktiviert.")
+                                            }
+                                        }
+                                    )
                                     ClearHistoryButton(count = messageCounts[contact.pubKeyPrefixHex] ?: 0) {
                                         clearHistoryTarget = contact.pubKeyPrefixHex to contact.displayName
                                     }
@@ -2603,6 +2638,24 @@ fun AdminSettingsScreen(
                         Text(tr("Speichern"))
                     }
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+                val selfAvatarCtx = androidx.compose.ui.platform.LocalContext.current
+                val currentSelfAvatar = AvatarSelectionManager.getSelfAvatar()
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ComicAvatarBadge(option = currentSelfAvatar, modifier = Modifier.size(34.dp))
+                    Text(tr("Eigener Avatar"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                AvatarPickerRow(
+                    selectedOption = currentSelfAvatar,
+                    allowAutoDefault = false,
+                    onSelectOption = { opt ->
+                        if (opt != null) {
+                            AvatarSelectionManager.setSelfAvatar(selfAvatarCtx, opt)
+                            infoBanner = tr("Eigener Avatar auf '{0}' geändert.", opt.label)
+                        }
+                    }
+                )
             }
 
             item {

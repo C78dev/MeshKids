@@ -5,6 +5,27 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -378,6 +399,417 @@ private fun DrawScope.drawSkaterMotif(cx: Float, cy: Float, variant: Int, color:
         }
         else -> {
             drawRoundRect(color = color, topLeft = Offset(cx - s * 0.8f, cy - s * 0.55f), size = Size(s * 1.6f, s * 1.0f), cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()), style = stroke)
+        }
+    }
+}
+
+enum class AvatarCategory(val label: String) {
+    ALL("Alle"),
+    PEOPLE("Personen"),
+    ANIMALS("Tiere")
+}
+
+enum class ComicAvatarOption(
+    val id: String,
+    val label: String,
+    val category: AvatarCategory,
+    val bgColor: Color,
+    val borderColor: Color,
+    val primaryColor: Color,
+    val secondaryColor: Color,
+    val kind: Kind
+) {
+    KID_BOY_CAP("kid_boy_cap", "Junge (Mütze)", AvatarCategory.PEOPLE, Color(0xFFD6EAF8), Color(0xFF2E86C1), Color(0xFFFAD7A0), Color(0xFFD35400), Kind.KID_CAP),
+    KID_GIRL_PIGTAILS("kid_girl_pigtails", "Mädchen (Zöpfe)", AvatarCategory.PEOPLE, Color(0xFFFADBD8), Color(0xFFC0392B), Color(0xFFF5CBA7), Color(0xFF6E2C00), Kind.KID_PIGTAILS),
+    KID_CURLS("kid_curls", "Kind (Locken)", AvatarCategory.PEOPLE, Color(0xFFFEF0C7), Color(0xFFD68910), Color(0xFFEDBB99), Color(0xFF2C3E50), Kind.KID_CURLS),
+    TEEN_COOL("teen_cool", "Teen (Cool)", AvatarCategory.PEOPLE, Color(0xFFD1F2EB), Color(0xFF148F77), Color(0xFFFDEBD0), Color(0xFF1F618D), Kind.TEEN_COOL),
+    ADULT_WOMAN("adult_woman", "Mama / Frau", AvatarCategory.PEOPLE, Color(0xFFF5EEF8), Color(0xFF8E44AD), Color(0xFFF5CBA7), Color(0xFF784212), Kind.ADULT_WOMAN),
+    ADULT_MAN("adult_man", "Papa / Mann", AvatarCategory.PEOPLE, Color(0xFFEBF5FB), Color(0xFF21618C), Color(0xFFFAD7A0), Color(0xFF4A235A), Kind.ADULT_MAN),
+    SENIOR_GRANDMA("senior_grandma", "Oma", AvatarCategory.PEOPLE, Color(0xFFFDEDEC), Color(0xFFA93226), Color(0xFFFAE5D3), Color(0xFFD5D8DC), Kind.SENIOR_GLASSES),
+    SENIOR_GRANDPA("senior_grandpa", "Opa", AvatarCategory.PEOPLE, Color(0xFFEAFAF1), Color(0xFF1E8449), Color(0xFFF5CBA7), Color(0xFFAEB6BF), Kind.SENIOR_GLASSES),
+
+    ANIMAL_FOX("animal_fox", "Fuchs", AvatarCategory.ANIMALS, Color(0xFFFEF5E7), Color(0xFFE67E22), Color(0xFFEB984E), Color(0xFFFEF9E7), Kind.FOX),
+    ANIMAL_CAT("animal_cat", "Kätzchen", AvatarCategory.ANIMALS, Color(0xFFFDF2E9), Color(0xFFD35400), Color(0xFFEBEDEF), Color(0xFFF5B7B1), Kind.CAT),
+    ANIMAL_DOG("animal_dog", "Hund", AvatarCategory.ANIMALS, Color(0xFFF4ECF7), Color(0xFF7D3C98), Color(0xFFAF7AC5), Color(0xFF5B2C6F), Kind.DOG),
+    ANIMAL_BEAR("animal_bear", "Bär", AvatarCategory.ANIMALS, Color(0xFFEBEDEF), Color(0xFF5D4037), Color(0xFFA1887F), Color(0xFF6D4C41), Kind.BEAR),
+    ANIMAL_RABBIT("animal_rabbit", "Hase", AvatarCategory.ANIMALS, Color(0xFFEAFAF1), Color(0xFF27AE60), Color(0xFFFDFEFE), Color(0xFFF5B7B1), Kind.RABBIT),
+    ANIMAL_OWL("animal_owl", "Eule", AvatarCategory.ANIMALS, Color(0xFFEBF5FB), Color(0xFF2E86C1), Color(0xFF5DADE2), Color(0xFFF39C12), Kind.OWL);
+
+    enum class Kind {
+        KID_CAP, KID_PIGTAILS, KID_CURLS, TEEN_COOL,
+        ADULT_WOMAN, ADULT_MAN, SENIOR_GLASSES,
+        FOX, CAT, DOG, BEAR, RABBIT, OWL
+    }
+
+    companion object {
+        fun fromId(id: String?): ComicAvatarOption? =
+            entries.firstOrNull { it.id == id }
+
+        fun defaultForKey(senderKey: String, isGroup: Boolean = false, isSelf: Boolean = false): ComicAvatarOption {
+            if (isGroup) return ANIMAL_OWL
+            if (isSelf) return KID_BOY_CAP
+            val h = senderKey.trim().lowercase().fold(0) { acc, ch -> (acc * 31 + ch.code) and 0x7FFFFFFF }
+            return entries[h % entries.size]
+        }
+    }
+}
+
+object AvatarSelectionManager {
+    private const val PREFS = "meshkids_avatars_v1"
+    private const val KEY_SELF = "avatar_self"
+    private const val PREFIX_CONTACT = "avatar_contact_"
+    private var initialized = false
+
+    var selfAvatarId: String by mutableStateOf(ComicAvatarOption.KID_BOY_CAP.id)
+        private set
+
+    private val contactAvatarsMap = mutableStateMapOf<String, String>()
+
+    @Synchronized
+    fun init(context: Context) {
+        if (initialized) return
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        selfAvatarId = prefs.getString(KEY_SELF, ComicAvatarOption.KID_BOY_CAP.id)
+            ?: ComicAvatarOption.KID_BOY_CAP.id
+        contactAvatarsMap.clear()
+        prefs.all.forEach { (k, v) ->
+            if (k.startsWith(PREFIX_CONTACT) && v is String) {
+                contactAvatarsMap[k.removePrefix(PREFIX_CONTACT)] = v
+            }
+        }
+        initialized = true
+    }
+
+    fun getSelfAvatar(): ComicAvatarOption =
+        ComicAvatarOption.fromId(selfAvatarId) ?: ComicAvatarOption.KID_BOY_CAP
+
+    fun setSelfAvatar(context: Context, option: ComicAvatarOption) {
+        init(context)
+        selfAvatarId = option.id
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_SELF, option.id).apply()
+    }
+
+    fun getContactAvatar(contactKey: String, fallbackName: String = "", isGroup: Boolean = false): ComicAvatarOption {
+        val normKey = contactKey.trim().lowercase()
+        val savedId = contactAvatarsMap[normKey] ?: contactAvatarsMap[contactKey.trim()]
+        return ComicAvatarOption.fromId(savedId)
+            ?: ComicAvatarOption.defaultForKey(fallbackName.ifBlank { contactKey }, isGroup = isGroup, isSelf = false)
+    }
+
+    fun setContactAvatar(context: Context, contactKey: String, optionId: String?) {
+        init(context)
+        val normKey = contactKey.trim().lowercase()
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (optionId == null || ComicAvatarOption.fromId(optionId) == null) {
+            contactAvatarsMap.remove(normKey)
+            contactAvatarsMap.remove(contactKey.trim())
+            prefs.edit()
+                .remove(PREFIX_CONTACT + normKey)
+                .remove(PREFIX_CONTACT + contactKey.trim())
+                .apply()
+        } else {
+            contactAvatarsMap[normKey] = optionId
+            prefs.edit().putString(PREFIX_CONTACT + normKey, optionId).apply()
+        }
+    }
+}
+
+@Composable
+fun ComicAvatarBadge(
+    option: ComicAvatarOption,
+    modifier: Modifier = Modifier
+) {
+    val outline = Color(0xFF222222)
+    Box(
+        modifier = modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(option.bgColor),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val cx = w * 0.5f
+            val cy = h * 0.53f
+            val r = w * 0.27f
+            val strokeThin = 1.4.dp.toPx()
+            val strokeRing = 2.dp.toPx()
+
+            drawCircle(
+                color = option.borderColor,
+                radius = w * 0.46f,
+                center = Offset(w * 0.5f, h * 0.5f),
+                style = Stroke(width = strokeRing)
+            )
+
+            when (option.kind) {
+                ComicAvatarOption.Kind.KID_CAP -> {
+                    drawCircle(color = option.primaryColor, radius = r, center = Offset(cx, cy))
+                    drawCircle(color = outline, radius = r, center = Offset(cx, cy), style = Stroke(width = strokeThin))
+                    drawArc(option.secondaryColor, 180f, 180f, true, Offset(cx - r * 1.02f, cy - r * 1.06f), Size(r * 2.04f, r * 1.2f))
+                    drawArc(outline, 180f, 180f, true, Offset(cx - r * 1.02f, cy - r * 1.06f), Size(r * 2.04f, r * 1.2f), style = Stroke(width = strokeThin))
+                    drawCircle(Color(0xFFFFCA28), r * 0.25f, Offset(cx, cy - r * 1.15f))
+                    drawFaceDetails(cx, cy, r, outline, glasses = false)
+                }
+                ComicAvatarOption.Kind.KID_PIGTAILS -> {
+                    drawCircle(option.secondaryColor, r * 0.42f, Offset(cx - r * 1.05f, cy - r * 0.1f))
+                    drawCircle(option.secondaryColor, r * 0.42f, Offset(cx + r * 1.05f, cy - r * 0.1f))
+                    drawCircle(color = option.primaryColor, radius = r, center = Offset(cx, cy))
+                    drawCircle(color = outline, radius = r, center = Offset(cx, cy), style = Stroke(width = strokeThin))
+                    drawArc(option.secondaryColor, 190f, 160f, true, Offset(cx - r, cy - r * 1.02f), Size(r * 2f, r * 1.0f))
+                    drawFaceDetails(cx, cy, r, outline, glasses = false)
+                }
+                ComicAvatarOption.Kind.KID_CURLS -> {
+                    for (dx in listOf(-0.85f, -0.45f, 0f, 0.45f, 0.85f)) {
+                        drawCircle(option.secondaryColor, r * 0.36f, Offset(cx + r * dx, cy - r * 0.72f))
+                    }
+                    drawCircle(color = option.primaryColor, radius = r, center = Offset(cx, cy))
+                    drawCircle(color = outline, radius = r, center = Offset(cx, cy), style = Stroke(width = strokeThin))
+                    drawFaceDetails(cx, cy, r, outline, glasses = false)
+                }
+                ComicAvatarOption.Kind.TEEN_COOL -> {
+                    drawArc(option.secondaryColor, 180f, 180f, true, Offset(cx - r * 1.05f, cy - r * 1.08f), Size(r * 2.1f, r * 1.15f))
+                    drawLine(outline, Offset(cx - r * 0.3f, cy - r * 0.55f), Offset(cx + r * 1.25f, cy - r * 0.48f), strokeWidth = 3.dp.toPx())
+                    drawCircle(color = option.primaryColor, radius = r, center = Offset(cx, cy))
+                    drawCircle(color = outline, radius = r, center = Offset(cx, cy), style = Stroke(width = strokeThin))
+                    drawFaceDetails(cx, cy, r, outline, glasses = false)
+                }
+                ComicAvatarOption.Kind.ADULT_WOMAN -> {
+                    drawCircle(option.secondaryColor, r * 1.12f, Offset(cx, cy - r * 0.1f))
+                    drawCircle(color = option.primaryColor, radius = r, center = Offset(cx, cy))
+                    drawCircle(color = outline, radius = r, center = Offset(cx, cy), style = Stroke(width = strokeThin))
+                    drawArc(option.secondaryColor, 180f, 180f, true, Offset(cx - r * 1.02f, cy - r * 1.05f), Size(r * 2.04f, r * 1.15f))
+                    drawFaceDetails(cx, cy, r, outline, glasses = false)
+                }
+                ComicAvatarOption.Kind.ADULT_MAN -> {
+                    drawCircle(color = option.primaryColor, radius = r, center = Offset(cx, cy))
+                    drawCircle(color = outline, radius = r, center = Offset(cx, cy), style = Stroke(width = strokeThin))
+                    drawArc(option.secondaryColor, 190f, 160f, true, Offset(cx - r, cy - r * 1.02f), Size(r * 2f, r * 0.9f))
+                    drawFaceDetails(cx, cy, r, outline, glasses = false)
+                }
+                ComicAvatarOption.Kind.SENIOR_GLASSES -> {
+                    drawArc(option.secondaryColor, 180f, 180f, true, Offset(cx - r * 1.02f, cy - r * 1.02f), Size(r * 2.04f, r * 1.05f))
+                    drawCircle(color = option.primaryColor, radius = r, center = Offset(cx, cy))
+                    drawCircle(color = outline, radius = r, center = Offset(cx, cy), style = Stroke(width = strokeThin))
+                    drawFaceDetails(cx, cy, r, outline, glasses = true)
+                }
+                ComicAvatarOption.Kind.FOX -> {
+                    // Pointy ears
+                    val leftEar = Path().apply {
+                        moveTo(cx - r * 0.9f, cy - r * 0.3f)
+                        lineTo(cx - r * 1.05f, cy - r * 1.35f)
+                        lineTo(cx - r * 0.2f, cy - r * 0.85f)
+                        close()
+                    }
+                    val rightEar = Path().apply {
+                        moveTo(cx + r * 0.9f, cy - r * 0.3f)
+                        lineTo(cx + r * 1.05f, cy - r * 1.35f)
+                        lineTo(cx + r * 0.2f, cy - r * 0.85f)
+                        close()
+                    }
+                    drawPath(leftEar, option.primaryColor)
+                    drawPath(leftEar, outline, style = Stroke(width = strokeThin))
+                    drawPath(rightEar, option.primaryColor)
+                    drawPath(rightEar, outline, style = Stroke(width = strokeThin))
+                    drawCircle(option.primaryColor, r, Offset(cx, cy))
+                    drawCircle(outline, r, Offset(cx, cy), style = Stroke(width = strokeThin))
+                    drawAnimalEyesAndNose(cx, cy, r, outline, noseColor = outline)
+                }
+                ComicAvatarOption.Kind.CAT -> {
+                    val leftEar = Path().apply {
+                        moveTo(cx - r * 0.85f, cy - r * 0.35f)
+                        lineTo(cx - r * 0.95f, cy - r * 1.25f)
+                        lineTo(cx - r * 0.15f, cy - r * 0.85f)
+                        close()
+                    }
+                    val rightEar = Path().apply {
+                        moveTo(cx + r * 0.85f, cy - r * 0.35f)
+                        lineTo(cx + r * 0.95f, cy - r * 1.25f)
+                        lineTo(cx + r * 0.15f, cy - r * 0.85f)
+                        close()
+                    }
+                    drawPath(leftEar, option.primaryColor)
+                    drawPath(leftEar, outline, style = Stroke(width = strokeThin))
+                    drawPath(rightEar, option.primaryColor)
+                    drawPath(rightEar, outline, style = Stroke(width = strokeThin))
+                    drawCircle(option.primaryColor, r, Offset(cx, cy))
+                    drawCircle(outline, r, Offset(cx, cy), style = Stroke(width = strokeThin))
+                    drawAnimalEyesAndNose(cx, cy, r, outline, noseColor = option.secondaryColor)
+                    drawLine(outline, Offset(cx - r * 1.15f, cy + r * 0.1f), Offset(cx - r * 0.55f, cy + r * 0.15f), strokeWidth = 1.1.dp.toPx())
+                    drawLine(outline, Offset(cx + r * 0.55f, cy + r * 0.15f), Offset(cx + r * 1.15f, cy + r * 0.1f), strokeWidth = 1.1.dp.toPx())
+                }
+                ComicAvatarOption.Kind.DOG -> {
+                    drawOval(option.secondaryColor, Offset(cx - r * 1.22f, cy - r * 0.45f), Size(r * 0.55f, r * 1.1f))
+                    drawOval(option.secondaryColor, Offset(cx + r * 0.67f, cy - r * 0.45f), Size(r * 0.55f, r * 1.1f))
+                    drawCircle(option.primaryColor, r, Offset(cx, cy))
+                    drawCircle(outline, r, Offset(cx, cy), style = Stroke(width = strokeThin))
+                    drawAnimalEyesAndNose(cx, cy, r, outline, noseColor = outline)
+                }
+                ComicAvatarOption.Kind.BEAR -> {
+                    drawCircle(option.secondaryColor, r * 0.38f, Offset(cx - r * 0.82f, cy - r * 0.82f))
+                    drawCircle(outline, r * 0.38f, Offset(cx - r * 0.82f, cy - r * 0.82f), style = Stroke(width = strokeThin))
+                    drawCircle(option.secondaryColor, r * 0.38f, Offset(cx + r * 0.82f, cy - r * 0.82f))
+                    drawCircle(outline, r * 0.38f, Offset(cx + r * 0.82f, cy - r * 0.82f), style = Stroke(width = strokeThin))
+                    drawCircle(option.primaryColor, r, Offset(cx, cy))
+                    drawCircle(outline, r, Offset(cx, cy), style = Stroke(width = strokeThin))
+                    drawAnimalEyesAndNose(cx, cy, r, outline, noseColor = outline)
+                }
+                ComicAvatarOption.Kind.RABBIT -> {
+                    drawOval(option.primaryColor, Offset(cx - r * 0.68f, cy - r * 1.55f), Size(r * 0.46f, r * 1.05f))
+                    drawOval(outline, Offset(cx - r * 0.68f, cy - r * 1.55f), Size(r * 0.46f, r * 1.05f), style = Stroke(width = strokeThin))
+                    drawOval(option.primaryColor, Offset(cx + r * 0.22f, cy - r * 1.55f), Size(r * 0.46f, r * 1.05f))
+                    drawOval(outline, Offset(cx + r * 0.22f, cy - r * 1.55f), Size(r * 0.46f, r * 1.05f), style = Stroke(width = strokeThin))
+                    drawCircle(option.primaryColor, r, Offset(cx, cy))
+                    drawCircle(outline, r, Offset(cx, cy), style = Stroke(width = strokeThin))
+                    drawAnimalEyesAndNose(cx, cy, r, outline, noseColor = option.secondaryColor)
+                }
+                ComicAvatarOption.Kind.OWL -> {
+                    drawCircle(option.primaryColor, r * 1.05f, Offset(cx, cy))
+                    drawCircle(outline, r * 1.05f, Offset(cx, cy), style = Stroke(width = strokeThin))
+                    drawCircle(Color.White, r * 0.34f, Offset(cx - r * 0.36f, cy - r * 0.1f))
+                    drawCircle(Color.White, r * 0.34f, Offset(cx + r * 0.36f, cy - r * 0.1f))
+                    drawCircle(outline, r * 0.15f, Offset(cx - r * 0.36f, cy - r * 0.1f))
+                    drawCircle(outline, r * 0.15f, Offset(cx + r * 0.36f, cy - r * 0.1f))
+                    val beak = Path().apply {
+                        moveTo(cx - r * 0.18f, cy + r * 0.12f)
+                        lineTo(cx + r * 0.18f, cy + r * 0.12f)
+                        lineTo(cx, cy + r * 0.45f)
+                        close()
+                    }
+                    drawPath(beak, option.secondaryColor)
+                }
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawFaceDetails(cx: Float, cy: Float, r: Float, outline: Color, glasses: Boolean) {
+    drawCircle(Color(0xFFFF8A80).copy(alpha = 0.55f), r * 0.18f, Offset(cx - r * 0.5f, cy + r * 0.18f))
+    drawCircle(Color(0xFFFF8A80).copy(alpha = 0.55f), r * 0.18f, Offset(cx + r * 0.5f, cy + r * 0.18f))
+    val eyeX = r * 0.35f
+    val eyeY = -r * 0.04f
+    drawCircle(Color.White, r * 0.2f, Offset(cx - eyeX, cy + eyeY))
+    drawCircle(Color.White, r * 0.2f, Offset(cx + eyeX, cy + eyeY))
+    drawCircle(outline, r * 0.11f, Offset(cx - eyeX, cy + eyeY))
+    drawCircle(outline, r * 0.11f, Offset(cx + eyeX, cy + eyeY))
+    if (glasses) {
+        drawCircle(outline, r * 0.28f, Offset(cx - eyeX, cy + eyeY), style = Stroke(width = 1.2.dp.toPx()))
+        drawCircle(outline, r * 0.28f, Offset(cx + eyeX, cy + eyeY), style = Stroke(width = 1.2.dp.toPx()))
+        drawLine(outline, Offset(cx - eyeX + r * 0.28f, cy + eyeY), Offset(cx + eyeX - r * 0.28f, cy + eyeY), strokeWidth = 1.2.dp.toPx())
+    }
+    drawArc(
+        color = outline,
+        startAngle = 15f,
+        sweepAngle = 150f,
+        useCenter = false,
+        topLeft = Offset(cx - r * 0.4f, cy + r * 0.14f),
+        size = Size(r * 0.8f, r * 0.48f),
+        style = Stroke(width = 1.4.dp.toPx())
+    )
+}
+
+private fun DrawScope.drawAnimalEyesAndNose(cx: Float, cy: Float, r: Float, outline: Color, noseColor: Color) {
+    val eyeX = r * 0.35f
+    val eyeY = -r * 0.1f
+    drawCircle(Color.White, r * 0.2f, Offset(cx - eyeX, cy + eyeY))
+    drawCircle(Color.White, r * 0.2f, Offset(cx + eyeX, cy + eyeY))
+    drawCircle(outline, r * 0.11f, Offset(cx - eyeX, cy + eyeY))
+    drawCircle(outline, r * 0.11f, Offset(cx + eyeX, cy + eyeY))
+    drawCircle(noseColor, r * 0.16f, Offset(cx, cy + r * 0.15f))
+    drawArc(
+        color = outline,
+        startAngle = 15f,
+        sweepAngle = 150f,
+        useCenter = false,
+        topLeft = Offset(cx - r * 0.35f, cy + r * 0.2f),
+        size = Size(r * 0.7f, r * 0.4f),
+        style = Stroke(width = 1.3.dp.toPx())
+    )
+}
+
+@Composable
+fun ComicSenderAvatar(
+    senderKey: String,
+    isGroup: Boolean = false,
+    isSelf: Boolean = false,
+    theme: ChatTheme = ChatThemeManager.current,
+    modifier: Modifier = Modifier
+) {
+    if (theme == ChatTheme.CLASSIC) return
+    val option = if (isSelf) {
+        AvatarSelectionManager.getSelfAvatar()
+    } else {
+        AvatarSelectionManager.getContactAvatar(
+            contactKey = senderKey,
+            fallbackName = senderKey,
+            isGroup = isGroup
+        )
+    }
+    ComicAvatarBadge(option = option, modifier = modifier)
+}
+
+@Composable
+fun AvatarPickerRow(
+    selectedOption: ComicAvatarOption?,
+    allowAutoDefault: Boolean = false,
+    onSelectOption: (ComicAvatarOption?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var category by remember { mutableStateOf(AvatarCategory.ALL) }
+    val filtered = remember(category) {
+        when (category) {
+            AvatarCategory.ALL -> ComicAvatarOption.entries
+            AvatarCategory.PEOPLE -> ComicAvatarOption.entries.filter { it.category == AvatarCategory.PEOPLE }
+            AvatarCategory.ANIMALS -> ComicAvatarOption.entries.filter { it.category == AvatarCategory.ANIMALS }
+        }
+    }
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AvatarCategory.entries.forEach { cat ->
+                FilterChip(
+                    selected = category == cat,
+                    onClick = { category = cat },
+                    label = { Text(tr(cat.label), fontSize = 11.sp) }
+                )
+            }
+            if (allowAutoDefault) {
+                FilterChip(
+                    selected = selectedOption == null,
+                    onClick = { onSelectOption(null) },
+                    label = { Text(tr("Auto"), fontSize = 11.sp) }
+                )
+            }
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(filtered, key = { it.id }) { opt ->
+                val isSelected = selectedOption?.id == opt.id
+                Surface(
+                    onClick = { onSelectOption(opt) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSelected) opt.bgColor.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    border = BorderStroke(
+                        width = if (isSelected) 2.dp else 1.dp,
+                        color = if (isSelected) opt.borderColor else Color(0xFFBDBDBD)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        ComicAvatarBadge(option = opt, modifier = Modifier.size(34.dp))
+                        Text(
+                            text = tr(opt.label),
+                            fontSize = 10.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
         }
     }
 }
